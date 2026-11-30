@@ -30,6 +30,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
@@ -57,14 +59,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.fitnesslink.fit.media.MediaRef
+import com.fitnesslink.fit.model.IntervalMath
 import com.fitnesslink.fit.model.IntervalMetrics
+import com.fitnesslink.fit.model.IntervalMode
 import com.fitnesslink.fit.model.RestType
 import com.fitnesslink.fit.model.TaskRow
 import com.fitnesslink.fit.model.WorkoutTask
 import com.fitnesslink.fit.session.ActiveWorkoutSession
 import com.fitnesslink.fit.session.EmomPlaylist
 import com.fitnesslink.fit.session.ExerciseState
+import com.fitnesslink.fit.session.IntervalOccurrences
 import com.fitnesslink.fit.session.MovementHistoryStore
+import com.fitnesslink.fit.session.PlaylistGuidance
+import com.fitnesslink.fit.workouts.programming.ProgrammingSummary
 import com.fitnesslink.fit.session.SetState
 import com.fitnesslink.fit.ui.components.FLImageView
 import com.fitnesslink.fit.ui.theme.BlueTheme
@@ -80,7 +87,13 @@ import java.util.Locale
 // Playlist rows (ports of PlaylistWorkoutMovementView / PlaylistSetStatusRow /
 // AdvancedPlaylistMovementsView / WorkoutRestView).
 
-/** One movement row: checkbox, thumbnail (tap = fullscreen video), info, name + metric, set rings, previous weight, note, edit menu. */
+/**
+ * One exercise card (Master Workout PRD §25.4): CURRENT EXERCISE / UP NEXT badge, square
+ * completion checkbox, thumbnail (tap = fullscreen video), Exercise Information, name +
+ * descriptive programming summary, one rest line, logging circles + "↑ Tap here to log metrics",
+ * previous weight, expandable Instructions and the contextual menu (Replace Exercise / Add
+ * Exercise After [Block] / Remove Exercise).
+ */
 @Composable
 fun PlaylistMovementRow(
     task: WorkoutTask,
@@ -89,7 +102,9 @@ fun PlaylistMovementRow(
     onPlayVideo: (WorkoutTask) -> Unit,
     onInfo: (WorkoutTask) -> Unit,
     /** EMOM member (PRD §6): target line + at most ONE logging circle, like a single-set exercise. */
-    isEmomMember: Boolean = false
+    isEmomMember: Boolean = false,
+    /** Tabata / HIIT member: pure timed work — the line shows its work intervals instead ("4 work intervals"). */
+    timedIntervalLine: String? = null
 ) {
     @Suppress("UNUSED_VARIABLE") val tick = viewModel.tick
     val historyVersion by MovementHistoryStore.version.collectAsState()
@@ -104,58 +119,92 @@ fun PlaylistMovementRow(
     val unit = if (task.groupId.isEmpty()) "Set" else "Round"
     var menu by remember { mutableStateOf(false) }
     val hasVideo = task.effectiveMovementVideoId != null
+    val badges = viewModel.badges
+    val badge = when (task.id) {
+        badges.currentTaskId -> "CURRENT EXERCISE"
+        badges.upNextTaskId -> "UP NEXT"
+        else -> null
+    }
+    val summary = when {
+        isEmomMember -> com.fitnesslink.fit.model.EmomMath.targetText(task)
+        timedIntervalLine != null -> timedIntervalLine
+        isGrouped -> ProgrammingSummary.groupMember(task)
+        else -> ProgrammingSummary.exercise(task)
+    }
+    // PL-09: one rest line — rest between sets for an individual exercise only (block rests live on the block header).
+    val restLine = if (isGrouped) null else ProgrammingSummary.restBetweenSets(task.restSeconds)
 
     // Card per exercise (FTNSSLNK-499): surface on the page background, with a hairline that keeps
-    // it crisp on a superset / circuit / interval block's accent wash.
+    // it crisp on a superset / circuit / interval block's accent wash. The current exercise gets a brand outline.
     val cardShape = RoundedCornerShape(12.dp)
-    Row(Modifier.fillMaxWidth().clip(cardShape).background(FLTheme.colors.surface).border(1.dp, FLTheme.colors.textPrimary.copy(alpha = 0.06f), cardShape)
-        .padding(vertical = 10.dp, horizontal = 10.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Icon(
-            if (isCompleted) Icons.Filled.CheckBox else Icons.Filled.CheckBoxOutlineBlank, contentDescription = if (isCompleted) "Completed" else "Mark completed",
-            tint = if (isCompleted) FLPrimary else FLTheme.colors.textTertiary, modifier = Modifier.size(24.dp).clickable { viewModel.toggleCompleted(task.id) }
-        )
-        Box(Modifier.size(50.dp).clip(RoundedCornerShape(8.dp)).clickable(enabled = hasVideo) { onPlayVideo(task) }, contentAlignment = Alignment.Center) {
-            FLImageView(ref = (task.movementThumbnailId ?: task.movementImageId)?.let { MediaRef.MovementThumbnail(it) }, modifier = Modifier.size(50.dp))
-            if (hasVideo) Icon(Icons.Filled.PlayCircle, contentDescription = "Play video", tint = Color.White.copy(alpha = 0.95f), modifier = Modifier.size(22.dp)) // theme-exempt: over media
+    val outline = if (badge == "CURRENT EXERCISE") FLPrimary.copy(alpha = 0.6f) else FLTheme.colors.textPrimary.copy(alpha = 0.06f)
+    Column(Modifier.fillMaxWidth().clip(cardShape).background(FLTheme.colors.surface).border(1.dp, outline, cardShape)
+        .padding(vertical = 10.dp, horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        badge?.let { label ->
+            Text(label, color = if (label == "UP NEXT") FLPrimary else FLTheme.colors.onBrand, fontSize = 10.sp, fontWeight = FontWeight.Black,
+                modifier = Modifier.clip(CircleShape)
+                    .then(if (label == "UP NEXT") Modifier.border(1.dp, FLPrimary, CircleShape) else Modifier.background(FLPrimary))
+                    .padding(horizontal = 8.dp, vertical = 3.dp))
         }
-        if (task.movementId != null) Icon(Icons.Filled.Info, contentDescription = "Movement info", tint = FLPrimary, modifier = Modifier.size(20.dp).padding(top = 2.dp).clickable { onInfo(task) })
-        Column(Modifier.weight(1f).clickable { viewModel.openLogSheet(task.id) }, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(task.name, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = FLTheme.colors.textPrimary, textDecoration = if (isCompleted) TextDecoration.LineThrough else null)
-            if (isEmomMember) {
-                Text(com.fitnesslink.fit.model.EmomMath.targetText(task), fontSize = 13.sp, color = FLTheme.colors.textSecondary)
-            } else if (!task.isInterval) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(task.displayMetric, fontSize = 13.sp, color = FLTheme.colors.textSecondary)
-                    if (task.rest.isNotEmpty()) Text("• Rest ${task.rest}", fontSize = 13.sp, color = FLTheme.colors.textSecondary)
+        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Icon(
+                if (isCompleted) Icons.Filled.CheckBox else Icons.Filled.CheckBoxOutlineBlank, contentDescription = if (isCompleted) "Completed" else "Mark completed",
+                tint = if (isCompleted) FLPrimary else FLTheme.colors.textTertiary, modifier = Modifier.size(24.dp).clickable { viewModel.toggleCompleted(task.id) }
+            )
+            Box(Modifier.size(50.dp).clip(RoundedCornerShape(8.dp)).clickable(enabled = hasVideo) { onPlayVideo(task) }, contentAlignment = Alignment.Center) {
+                FLImageView(ref = (task.movementThumbnailId ?: task.movementImageId)?.let { MediaRef.MovementThumbnail(it) }, modifier = Modifier.size(50.dp))
+                if (hasVideo) Icon(Icons.Filled.PlayCircle, contentDescription = "Play video", tint = Color.White.copy(alpha = 0.95f), modifier = Modifier.size(22.dp)) // theme-exempt: over media
+            }
+            Column(Modifier.weight(1f).clickable { viewModel.openLogSheet(task.id) }, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(task.name, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = FLTheme.colors.textPrimary,
+                        textDecoration = if (isCompleted) TextDecoration.LineThrough else null, modifier = Modifier.weight(1f, fill = false))
+                    if (task.movementId != null) Icon(Icons.Filled.Info, contentDescription = "Exercise Information", tint = FLPrimary, modifier = Modifier.size(18.dp).clickable { onInfo(task) })
                 }
+                if (summary.isNotEmpty()) Text(summary, fontSize = 13.sp, color = FLTheme.colors.textSecondary)
+                restLine?.let { Text(it, fontSize = 12.sp, color = FLTheme.colors.textSecondary) }
+                if (states.isNotEmpty()) {
+                    PlaylistSetStatusRow(states, exerciseState, unit) { viewModel.openLogSheet(task.id, it) }
+                    val latest = viewModel.latestLoggedSetLine(task.id, unit)
+                    if (latest != null) Text(latest, fontSize = 13.sp, color = FLTheme.colors.textSecondary, modifier = Modifier.padding(top = 8.dp))
+                    else if (viewModel.showsLoggingHelper(task.id)) Text(PlaylistGuidance.LOGGING_HELPER, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FLPrimary, modifier = Modifier.padding(top = 6.dp))
+                }
+                SetBreakdown(task)
+                previous?.let { Text(it.previousLine, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = FLPrimary) }
             }
-            if (states.isNotEmpty()) {
-                PlaylistSetStatusRow(states, exerciseState, unit) { viewModel.openLogSheet(task.id, it) }
-                val latest = viewModel.latestLoggedSetLine(task.id, unit)
-                if (latest != null) Text(latest, fontSize = 13.sp, color = FLTheme.colors.textSecondary, modifier = Modifier.padding(top = 8.dp))
-                else if (viewModel.showsLoggingHint(task.id)) Text("↑ Tap a set to log your weight & reps", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FLPrimary, modifier = Modifier.padding(top = 10.dp))
-            }
-            SetBreakdown(task)
-            previous?.let { Text(it.previousLine, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = FLPrimary) }
-            // Coaching cue in the same boxed note the Interactive screens use (FTNSSLNK-499); hidden when blank.
-            SessionNoteCard(task.instructions, onLight = true, modifier = Modifier.padding(top = 6.dp))
-        }
-        // Never render a ⋯ with nothing behind it (FTNSSLNK-515): grouped members only offer Swap,
-        // a loose movement always has "Add exercise after".
-        val hasEditActions = SessionWorkoutEditor.canSwap(task) || !isGrouped
-        if (viewModel.onEditRequest != null && task.isMovement && hasEditActions) {
-            Box {
-                Icon(Icons.Filled.MoreVert, contentDescription = "Edit ${task.name}", tint = FLTheme.colors.textTertiary, modifier = Modifier.size(28.dp).clickable { menu = true })
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    if (SessionWorkoutEditor.canSwap(task)) DropdownMenuItem(text = { Text("Swap Exercise") }, onClick = { menu = false; viewModel.requestEdit(PlaylistEditRequest.Swap(task.id)) })
-                    if (!isGrouped) {
-                        if (SessionWorkoutEditor.canEditSets(task)) DropdownMenuItem(text = { Text(SessionWorkoutEditor.editSetsTitle(task)) }, onClick = { menu = false; viewModel.requestEdit(PlaylistEditRequest.EditSets(task.id)) })
-                        DropdownMenuItem(text = { Text("Add exercise after") }, onClick = { menu = false; viewModel.requestEdit(PlaylistEditRequest.Add(task.id)) })
-                        if (SessionWorkoutEditor.canRemove(task)) DropdownMenuItem(text = { Text("Remove exercise", color = sessionDestructive) }, onClick = { menu = false; viewModel.requestEdit(PlaylistEditRequest.Remove(task.id)) })
+            // Never render a ⋯ with nothing behind it (FTNSSLNK-515).
+            val canReplace = SessionWorkoutEditor.canSwap(task) && PlaylistGuidance.canReplace(viewModel.activity(task.id))
+            if (viewModel.onEditRequest != null && task.isMovement) {
+                Box {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "Options for ${task.name}", tint = FLTheme.colors.textTertiary, modifier = Modifier.size(28.dp).clickable { menu = true })
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        if (canReplace) DropdownMenuItem(text = { Text("Replace Exercise") }, onClick = { menu = false; viewModel.requestEdit(PlaylistEditRequest.Swap(task.id)) })
+                        if (isGrouped) {
+                            DropdownMenuItem(text = { Text("Add Exercise After Block") }, onClick = { menu = false; viewModel.requestEdit(PlaylistEditRequest.Add(viewModel.blockAnchorTaskId(task.id))) })
+                        } else {
+                            DropdownMenuItem(text = { Text("Add Exercise After") }, onClick = { menu = false; viewModel.requestEdit(PlaylistEditRequest.Add(task.id)) })
+                        }
+                        if (SessionWorkoutEditor.canRemove(task)) DropdownMenuItem(text = { Text("Remove Exercise", color = sessionDestructive) }, onClick = { menu = false; viewModel.requestEdit(PlaylistEditRequest.Remove(task.id)) })
                     }
                 }
             }
         }
+        InstructionsDisclosure(task.instructions, Modifier.padding(start = 36.dp))
+    }
+}
+
+/** PL-08: programmed Instructions, collapsed to one tappable line until expanded. Hidden when blank. */
+@Composable
+fun InstructionsDisclosure(text: String?, modifier: Modifier = Modifier) {
+    val trimmed = text?.trim().orEmpty()
+    if (trimmed.isEmpty()) return
+    var expanded by remember { mutableStateOf(false) }
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.clickable { expanded = !expanded }.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Instructions", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = FLPrimary)
+            Icon(if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, contentDescription = if (expanded) "Hide instructions" else "Show instructions", tint = FLPrimary, modifier = Modifier.size(16.dp))
+        }
+        if (expanded) Text(trimmed, fontSize = 13.sp, color = FLTheme.colors.textPrimary)
     }
 }
 
@@ -165,7 +214,7 @@ private fun SetBreakdown(task: WorkoutTask) {
     if (!task.hasPerSetBreakdown) return
     var expanded by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(if (expanded) "Hide sets" else "Show sets", fontSize = 12.sp, color = FLPrimary, modifier = Modifier.clickable { expanded = !expanded })
+        Text(if (expanded) "Hide ${if (task.groupId.isEmpty()) "set" else "round"} details" else "Show ${if (task.groupId.isEmpty()) "set" else "round"} details", fontSize = 12.sp, color = FLPrimary, modifier = Modifier.clickable { expanded = !expanded })
         if (expanded) task.setConfigs.sortedBy { it.setNumber }.forEach { c ->
             val work = c.durationSeconds?.takeIf { it > 0 }?.let { WorkoutTask.humanizeDuration(it) } ?: "${c.reps} reps"
             val load = c.weightKg?.takeIf { it > 0 }?.let { "  ${com.fitnesslink.fit.model.WeightUnit.displayString(fromLbs = it)}" } ?: ""
@@ -257,8 +306,8 @@ fun PlaylistGroupContainer(row: TaskRow, viewModel: PlaylistViewModel, onPlayVid
     val isCircuit = !isInterval && (flaggedCircuit || (!flaggedSuperset && movementCount >= 3))
     val badgeColor = when { isSuperset -> PurpleTheme; isCircuit -> OrangeTheme; isInterval -> BlueTheme; else -> FLPrimary }
     val badgeText = when { isInterval -> "INTERVAL"; row.advanced.isNotEmpty() -> row.advanced.uppercase(Locale.US); isSuperset -> "SUPERSET"; isCircuit -> "CIRCUIT"; else -> "" }
-    val summary = if (isInterval) "" else row.rounds.ifEmpty { maxOf(row.totalRounds, row.task?.totalRounds ?: 0).takeIf { it > 0 }?.let { "$it rounds" } ?: "" }
-    val roundRest = row.task?.roundRestSeconds?.takeIf { (isSuperset || isCircuit) && it > 0 }
+    val blockSubtitle = if (isSuperset || isCircuit) ProgrammingSummary.blockSubtitle(row) else ""
+    val blockDescription = ProgrammingSummary.blockDescription(row)
     val lastMovementId = row.advancedTasks.lastOrNull { it.isMovement }?.id ?: row.task?.takeIf { it.isMovement }?.id
     fun display(t: WorkoutTask) = if (isInterval) t.copy(isInterval = true) else t
     val isEmom = isInterval && com.fitnesslink.fit.model.EmomMath.plan(row.copy(isInterval = true, intervalMode = row.intervalMode ?: row.task?.intervalMode)) != null
@@ -272,19 +321,21 @@ fun PlaylistGroupContainer(row: TaskRow, viewModel: PlaylistViewModel, onPlayVid
             } else {
                 Row(Modifier.padding(horizontal = 10.dp).padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (badgeText.isNotEmpty()) Badge(badgeText, badgeColor)
-                    if (summary.isNotEmpty()) Badge(summary, FLTheme.colors.textSecondary, textColor = FLTheme.colors.surface)
-                    roundRest?.let { Badge("${formatSeconds(it)} rest", FLTheme.colors.textSecondary, textColor = FLTheme.colors.surface) }
+                    if (blockSubtitle.isNotEmpty()) Text(blockSubtitle, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = FLTheme.colors.textSecondary)
                 }
             }
+            blockDescription?.let { Text(it, fontSize = 12.sp, color = FLTheme.colors.textSecondary, modifier = Modifier.padding(horizontal = 10.dp)) }
             Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 val lead = row.task
+                // Tabata / HIIT: each member's share of the work intervals, from the same sequencer the runner plays.
+                val timedLines: Map<String, String> = remember(row) { timedIntervalLines(row) }
                 if (lead != null && lead.isMovement) {
-                    PlaylistMovementRow(display(lead), viewModel, isGrouped = true, onPlayVideo, onInfo, isEmomMember = isEmom)
+                    PlaylistMovementRow(display(lead), viewModel, isGrouped = true, onPlayVideo, onInfo, isEmomMember = isEmom, timedIntervalLine = timedLines[lead.id])
                     MemberRestChip(lead, isSuperset || isCircuit, lastMovementId)
                 }
                 row.advancedTasks.forEach { task ->
                     if (task.isMovement) {
-                        PlaylistMovementRow(display(task), viewModel, isGrouped = true, onPlayVideo, onInfo, isEmomMember = isEmom)
+                        PlaylistMovementRow(display(task), viewModel, isGrouped = true, onPlayVideo, onInfo, isEmomMember = isEmom, timedIntervalLine = timedLines[task.id])
                         MemberRestChip(task, isSuperset || isCircuit, lastMovementId)
                     } else if (task.isRest) PlaylistRestRow(task, badgeColor)
                 }
@@ -308,7 +359,7 @@ private fun MemberRestChip(task: WorkoutTask, isGroup: Boolean, lastMovementId: 
         Spacer(Modifier.width(22.dp))
         Row(Modifier.clip(RoundedCornerShape(5.dp)).background(FLTheme.colors.textSecondary).padding(horizontal = 8.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Icon(Icons.Filled.Timer, contentDescription = null, tint = FLTheme.colors.surface, modifier = Modifier.size(10.dp))
-            Text("Rest ${formatSeconds(task.restSeconds)}", color = FLTheme.colors.surface, fontSize = 12.sp)
+            Text("${ProgrammingSummary.duration(task.restSeconds)} rest", color = FLTheme.colors.surface, fontSize = 12.sp)
         }
     }
 }
@@ -332,6 +383,20 @@ fun IntervalMetricsGrid(metrics: IntervalMetrics, accent: Color, modifier: Modif
             }
         }
     }
+}
+
+/** "4 work intervals" per Tabata / HIIT member (sequence occurrences × cycles); empty for other blocks. */
+internal fun timedIntervalLines(row: TaskRow): Map<String, String> {
+    val lead = row.task ?: return emptyMap()
+    val mode = row.intervalMode ?: lead.intervalMode
+    if (mode != IntervalMode.TABATA && mode != IntervalMode.HIIT) return emptyMap()
+    val members = (listOf(lead) + row.advancedTasks).filter { it.isMovement }
+    val plan = IntervalMath.plan(lead, rowTotalRounds = row.totalRounds, mode = mode)
+    val occ = IntervalOccurrences.occurrences(members.size, plan.roundsPerSet, plan.sets)
+    return members.mapIndexed { k, m ->
+        val n = occ.getOrElse(k) { 0 }
+        m.id to "$n work ${if (n == 1) "interval" else "intervals"}"
+    }.toMap()
 }
 
 internal fun formatSeconds(s: Int): String = String.format(Locale.US, "%d:%02d", s / 60, s % 60)

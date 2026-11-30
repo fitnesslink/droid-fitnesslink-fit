@@ -23,7 +23,9 @@ data class WorkoutList(
     /** Server flag: scheduled inside a contributor program. null = unknown. */
     val partOfContributorProgram: Boolean? = null,
     /** Server-order rank from the last list-view snapshot. */
-    val sortIndex: Int? = null
+    val sortIndex: Int? = null,
+    /** Master Workout PRD §2 training focus; "" = none / unknown. */
+    val trainingFocus: String = ""
 ) {
     val isSharedWithMe: Boolean get() = sharedByUserId != null
 }

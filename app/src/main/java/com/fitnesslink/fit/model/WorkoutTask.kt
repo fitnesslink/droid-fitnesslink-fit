@@ -3,6 +3,7 @@ package com.fitnesslink.fit.model
 import com.fitnesslink.fit.model.TolerantAdapterFactory.Companion.optInt
 import com.fitnesslink.fit.model.api.MuxStatus
 import com.fitnesslink.fit.model.api.RestTypeId
+import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.annotations.JsonAdapter
 import java.util.Locale
@@ -160,7 +161,23 @@ data class WorkoutTask(
 
     /** Prescribed distance for cardio / distance work, in [distanceUnit] ("km" | "mi"). */
     val distance: Double? = null,
-    val distanceUnit: String? = null
+    val distanceUnit: String? = null,
+
+    // MARK: - Master Workout PRD programming (§1)
+
+    /** Target RPE 1–10 (task level, used when [sameAcrossSets]). Never an actual / logged RPE. Wire `targetRpe`. */
+    val targetRpe: Int? = null,
+    /** Target equipment resistance setting (level). Wire `resistance`. */
+    val resistance: Double? = null,
+    /** Tabata / HIIT exercise sequencing — interval LEAD only. null = [IntervalSequence.ALTERNATE]. Wire `intervalSequence`. */
+    val intervalSequence: IntervalSequence? = null,
+    /**
+     * Target metrics the exercise card shows, in order. null = derive
+     * (`ProgramMetrics.resolved`). Wire `programmedMetrics` is a CSV string
+     * ("reps,weight"); the [Adapter] converts both ways, so the cache JSON
+     * carries the same CSV shape.
+     */
+    val programmedMetrics: List<ProgramMetric>? = null
 ) {
     /**
      * Between-sets rest for an interval lead: the dedicated column when
@@ -317,8 +334,47 @@ data class WorkoutTask(
     class Adapter : TolerantAdapterFactory<WorkoutTask>(WorkoutTask::class.java) {
         override fun preprocess(raw: JsonObject) {
             val intervalSeconds = raw.optInt("intervalSeconds")
-            if (!raw.has("usesDuration")) raw.addProperty("usesDuration", intervalSeconds != null)
+            normalizeProgrammingKeys(raw)
+            // Master Workout PRD §3: a "Reps + Duration" card ships intervalSeconds too but stays rep-primary.
+            val programsReps = raw.get("programmedMetrics")?.takeIf { it.isJsonArray }?.asJsonArray
+                ?.any { it.isJsonPrimitive && it.asString == ProgramMetric.REPS.key } == true
+            if (!raw.has("usesDuration")) raw.addProperty("usesDuration", intervalSeconds != null && !programsReps)
             if (!raw.has("durationSeconds") && intervalSeconds != null) raw.addProperty("durationSeconds", intervalSeconds)
+        }
+
+        /** Cache + sync JSON keeps the wire's CSV shape for `programmedMetrics`. */
+        override fun postwrite(tree: JsonObject) {
+            val metrics = tree.get("programmedMetrics") ?: return
+            if (!metrics.isJsonArray) return
+            val keys = metrics.asJsonArray.mapNotNull { e -> e.takeIf { it.isJsonPrimitive }?.asString }
+            val csv = ProgramMetric.encodeCsv(keys.mapNotNull { ProgramMetric.fromKey(it) })
+            if (csv == null) tree.remove("programmedMetrics") else tree.addProperty("programmedMetrics", csv)
+        }
+
+        companion object {
+            /**
+             * `programmedMetrics`: CSV string (wire / cache) or array → array
+             * of known keys; empty → removed (derive). `intervalSequence`:
+             * lowercased, unknown values removed (→ alternate). Shared with
+             * the phase-template task adapters.
+             */
+            fun normalizeProgrammingKeys(raw: JsonObject) {
+                raw.get("programmedMetrics")?.let { element ->
+                    val keys: List<ProgramMetric>? = when {
+                        element.isJsonPrimitive -> ProgramMetric.decodeCsv(element.asString)
+                        element.isJsonArray -> element.asJsonArray
+                            .mapNotNull { e -> e.takeIf { it.isJsonPrimitive }?.let { ProgramMetric.fromKey(it.asString) } }
+                            .distinct().ifEmpty { null }
+                        else -> null
+                    }
+                    if (keys == null) raw.remove("programmedMetrics")
+                    else raw.add("programmedMetrics", JsonArray().apply { keys.forEach { add(it.key) } })
+                }
+                raw.get("intervalSequence")?.let { element ->
+                    val seq = element.takeIf { it.isJsonPrimitive }?.let { IntervalSequence.fromWire(it.asString) }
+                    if (seq == null) raw.remove("intervalSequence") else raw.addProperty("intervalSequence", seq.rawValue)
+                }
+            }
         }
     }
 }

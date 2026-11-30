@@ -139,7 +139,7 @@ fun ContentTagsEditorSection(
         if (names.isEmpty()) {
             val label = when {
                 !selection.isLoaded -> "Unavailable offline"
-                selection.isPendingReset -> "Will use the movements' ${kind.title.lowercase(Locale.US)} after save"
+                selection.isPendingReset -> "Will use the exercises' ${kind.title.lowercase(Locale.US)} after save"
                 else -> "None yet"
             }
             Text(text = label, fontSize = 13.sp, color = FLTheme.colors.textSecondary)
@@ -149,8 +149,8 @@ fun ContentTagsEditorSection(
             }
         }
         val hint = when {
-            selection.isPendingReset -> "Resets to movement defaults on save"
-            selection.isShowingDerived && selection.selectedIds.isNotEmpty() -> "From movements"
+            selection.isPendingReset -> "Resets to exercise defaults on save"
+            selection.isShowingDerived && selection.selectedIds.isNotEmpty() -> "From exercises"
             else -> null
         }
         if (hint != null) Text(text = hint, fontSize = 11.sp, color = FLTheme.colors.textSecondary, fontStyle = FontStyle.Italic)
@@ -162,7 +162,7 @@ fun ContentTagsEditorSection(
                 Icon(Icons.Filled.Undo, contentDescription = null, tint = if (selection.isPendingReset) FLTheme.colors.textSecondary else FLPrimary, modifier = Modifier.size(14.dp))
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
-                    text = "Reset to movement defaults",
+                    text = "Reset to exercise defaults",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     color = if (selection.isPendingReset) FLTheme.colors.textSecondary else FLPrimary

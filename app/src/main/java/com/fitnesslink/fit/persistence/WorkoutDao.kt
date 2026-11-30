@@ -92,5 +92,6 @@ fun Workout.toListRow(sortIndex: Int? = this.sortIndex): WorkoutList = WorkoutLi
     sharedByUserId = sharedByUserId?.toString()?.let(::lc),
     createdAt = libraryAddedAt ?: audit?.timestamp,
     partOfContributorProgram = partOfContributorProgram,
-    sortIndex = sortIndex
+    sortIndex = sortIndex,
+    trainingFocus = trainingFocus
 )

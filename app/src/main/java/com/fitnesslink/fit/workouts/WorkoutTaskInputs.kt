@@ -1,5 +1,7 @@
 package com.fitnesslink.fit.workouts
 
+import com.fitnesslink.fit.model.DistanceUnit
+import com.fitnesslink.fit.model.ProgramMetric
 import com.fitnesslink.fit.model.Workout
 import com.fitnesslink.fit.model.WorkoutPhase
 import com.fitnesslink.fit.model.WorkoutTask
@@ -106,8 +108,10 @@ object WorkoutTaskInputs {
         // Server DTOs echo `totalRounds` but historically not `rounds`; fall
         // back so a re-save never wipes the column.
         rounds = task.rounds ?: task.totalRounds.takeIf { it > 0 },
-        // `intervalSeconds` is the wire-level signal of duration mode.
-        intervalSeconds = if (task.usesDuration) task.durationSeconds else null,
+        // `intervalSeconds` carries the duration target whenever duration is programmed (PRD §3:
+        // a rep-primary "Reps + Duration" card ships both; decoding keeps it rep-primary).
+        intervalSeconds = if (task.usesDuration || task.programmedMetrics?.contains(ProgramMetric.DURATION) == true)
+            task.durationSeconds?.takeIf { it > 0 } else null,
         instructions = task.instructions,
         // EMOM lead only; optional on the wire (dropped by servers without the column).
         coachNotes = task.coachNotes?.trim()?.ifEmpty { null },
@@ -139,10 +143,31 @@ object WorkoutTaskInputs {
                 weightKg = it.weightKg?.toInt(),
                 durationSeconds = it.durationSeconds,
                 isDropSet = it.isDropSet,
-                isWarmup = it.isWarmup
+                isWarmup = it.isWarmup,
+                distance = wireDistance(it.distance, it.distanceUnit)?.first,
+                distanceUnit = wireDistance(it.distance, it.distanceUnit)?.second,
+                targetRpe = wireRpe(it.targetRpe)
             )
-        }
+        },
+        distance = wireDistance(task.distance, task.distanceUnit)?.first,
+        distanceUnit = wireDistance(task.distance, task.distanceUnit)?.second,
+        // Master Workout PRD §1 — optional keys, dropped by servers without the columns.
+        targetRpe = wireRpe(task.targetRpe),
+        resistance = task.resistance?.takeIf { it >= 0 }?.let { BigDecimal.valueOf(it) },
+        // Interval leads only (iOS parity); null = alternate. Only Tabata / HIIT read it.
+        intervalSequence = if (task.isInterval) task.intervalSequence?.rawValue else null,
+        programmedMetrics = ProgramMetric.encodeCsv(task.programmedMetrics)
     )
+
+    /** Target RPE on the wire: 1–10 only. */
+    private fun wireRpe(value: Int?): Int? = value?.takeIf { it in 1..10 }
+
+    /** Positive distance with a valid "km" | "mi" unit (the server rejects a distance without one), else null. */
+    private fun wireDistance(value: Double?, unit: String?): Pair<BigDecimal, String>? {
+        val d = value?.takeIf { it > 0 } ?: return null
+        val u = DistanceUnit.fromWire(unit) ?: return null
+        return BigDecimal.valueOf(d) to u.rawValue
+    }
 
     /**
      * `POST /workouts` body. Create semantics: null and "" both mean "no
@@ -169,7 +194,8 @@ object WorkoutTaskInputs {
         location = workout.location.ifEmpty { null },
         trainingLevels = workout.trainingLevels.ifEmpty { null },
         equipmentIds = equipmentIds,
-        anatomyIds = anatomyIds
+        anatomyIds = anatomyIds,
+        trainingFocus = workout.trainingFocus.trim().ifEmpty { null }?.take(TRAINING_FOCUS_MAX_LENGTH)
     )
 
     /**
@@ -192,6 +218,11 @@ object WorkoutTaskInputs {
         location = workout.location,
         trainingLevels = workout.trainingLevels,
         equipmentIds = equipmentIds,
-        anatomyIds = anatomyIds
+        anatomyIds = anatomyIds,
+        // The editor owns the focus wholesale, like location: "" clears.
+        trainingFocus = workout.trainingFocus.trim().take(TRAINING_FOCUS_MAX_LENGTH)
     )
+
+    /** Server column limit for `Workout.trainingFocus`. */
+    const val TRAINING_FOCUS_MAX_LENGTH = 64
 }

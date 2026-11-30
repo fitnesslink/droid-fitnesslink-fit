@@ -66,3 +66,49 @@ data class InProgressSessionEntry(
     val resumeRoute: String
         get() = if (lastMode == SessionMode.QUICK_START) "quickStartCanvas/$workoutId" else "playlistSession/$workoutId"
 }
+
+/**
+ * What the Home resume card shows for one unfinished session (Master Workout PRD §31.4). The
+ * session running in memory reports its live, pause-aware elapsed time, counting state and
+ * progress units; any other row falls back to its stored figure and the wall clock, and reads as
+ * paused (nothing is counting it).
+ */
+data class ResumeCardModel(
+    val workoutName: String,
+    val isPaused: Boolean,
+    val elapsedSeconds: Long,
+    /** Workout Progress %; null when the row carries no figure. */
+    val percent: Int?
+) {
+    val statusTitle: String get() = if (isPaused) "Workout Paused" else "Workout in Progress"
+
+    /** "24:18" under an hour, "1:05:09" after. */
+    val elapsedText: String get() = formatElapsed(elapsedSeconds)
+
+    companion object {
+        fun formatElapsed(seconds: Long): String {
+            val s = maxOf(0L, seconds)
+            val h = s / 3600
+            val m = (s % 3600) / 60
+            val sec = s % 60
+            return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, sec) else String.format(Locale.US, "%d:%02d", m, sec)
+        }
+
+        /** [live] = the in-memory session's (secondsElapsed, isCounting, percent) when it is this entry's session. */
+        fun from(entry: InProgressSessionEntry, nowMs: Long, live: Triple<Int, Boolean, Int>? = null): ResumeCardModel {
+            if (live != null) return ResumeCardModel(entry.workoutName, isPaused = !live.second, elapsedSeconds = live.first.toLong(), percent = live.third)
+            return ResumeCardModel(
+                entry.workoutName, isPaused = true,
+                elapsedSeconds = maxOf(0L, (nowMs - entry.startedAt) / 1000),
+                percent = if (entry.hasCompletionPercent) entry.completionPercent else null
+            )
+        }
+
+        /** Live figures from [ActiveWorkoutSession] when it is running [entry]'s session. */
+        fun from(entry: InProgressSessionEntry, nowMs: Long): ResumeCardModel {
+            val s = ActiveWorkoutSession
+            val isLive = s.workoutId != null && s.sessionId.equals(entry.sessionId, ignoreCase = true)
+            return from(entry, nowMs, if (isLive) Triple(s.secondsElapsed, s.isCounting, s.completionPercent) else null)
+        }
+    }
+}

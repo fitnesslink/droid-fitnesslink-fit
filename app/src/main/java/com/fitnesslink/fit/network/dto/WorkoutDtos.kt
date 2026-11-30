@@ -52,7 +52,19 @@ data class WorkoutTaskInput(
     val restMovementId: String? = null,
     /** False = each set carries its own values in [setConfigs]. */
     val sameAcrossSets: Boolean = true,
-    val setConfigs: List<WorkoutTaskSetConfigInput>? = null
+    val setConfigs: List<WorkoutTaskSetConfigInput>? = null,
+    /** Prescribed distance in [distanceUnit] ("km" | "mi"); both null when none. */
+    val distance: BigDecimal? = null,
+    val distanceUnit: String? = null,
+    // Master Workout PRD §1 — optional; servers without the columns drop them.
+    /** Target RPE 1–10. */
+    val targetRpe: Int? = null,
+    /** Target equipment resistance level. */
+    val resistance: BigDecimal? = null,
+    /** "alternate" | "sequential" — Tabata / HIIT leads only; null = alternate. */
+    val intervalSequence: String? = null,
+    /** CSV of `ProgramMetric` keys ("reps,weight"); null = derive. */
+    val programmedMetrics: String? = null
 )
 
 /** Per-set values on a task input. `weightKg` is whole lbs. */
@@ -62,7 +74,12 @@ data class WorkoutTaskSetConfigInput(
     val weightKg: Int? = null,
     val durationSeconds: Int? = null,
     val isDropSet: Boolean = false,
-    val isWarmup: Boolean = false
+    val isWarmup: Boolean = false,
+    /** Per-set target distance in [distanceUnit] ("km" | "mi"). */
+    val distance: BigDecimal? = null,
+    val distanceUnit: String? = null,
+    /** Per-set Target RPE 1–10. */
+    val targetRpe: Int? = null
 )
 
 // MARK: - Workout create / update
@@ -93,7 +110,9 @@ data class CreateWorkoutRequest(
     val location: String? = null,
     val trainingLevels: List<String>? = null,
     val equipmentIds: List<String>? = null,
-    val anatomyIds: List<String>? = null
+    val anatomyIds: List<String>? = null,
+    /** Master Workout PRD §2 training focus (≤ 64 chars); null = none. */
+    val trainingFocus: String? = null
 )
 
 /**
@@ -117,7 +136,9 @@ data class UpdateWorkoutRequest(
     val location: String? = null,
     val trainingLevels: List<String>? = null,
     val equipmentIds: List<String>? = null,
-    val anatomyIds: List<String>? = null
+    val anatomyIds: List<String>? = null,
+    /** Training focus: null = unchanged, "" = clear, value = replace. */
+    val trainingFocus: String? = null
 )
 
 /** `POST /workouts/{id}/tasks/replace` — atomic full task-list replace. */
@@ -199,7 +220,15 @@ data class WorkoutPhaseTemplateTask(
     val sameAcrossSets: Boolean = true,
     val setConfigs: List<WorkoutPhaseTemplateSetConfig> = emptyList(),
     val movementName: String = "",
-    val movementThumbnailUrl: String? = null
+    val movementThumbnailUrl: String? = null,
+    val distance: Double? = null,
+    val distanceUnit: String? = null,
+    val targetRpe: Int? = null,
+    val resistance: Double? = null,
+    /** "alternate" | "sequential"; null = alternate. */
+    val intervalSequence: String? = null,
+    /** CSV of `ProgramMetric` keys; null = derive. */
+    val programmedMetrics: String? = null
 )
 
 data class WorkoutPhaseTemplateSetConfig(
@@ -208,7 +237,10 @@ data class WorkoutPhaseTemplateSetConfig(
     val weightKg: Int? = null,
     val durationSeconds: Int? = null,
     val isDropSet: Boolean = false,
-    val isWarmup: Boolean = false
+    val isWarmup: Boolean = false,
+    val distance: Double? = null,
+    val distanceUnit: String? = null,
+    val targetRpe: Int? = null
 )
 
 /** `POST /workout-phase-templates` (201 = full template; 409 = duplicate name). */
@@ -247,7 +279,13 @@ data class WorkoutPhaseTemplateTaskInput(
     val restTypeId: String? = null,
     val restMovementId: String? = null,
     val sameAcrossSets: Boolean = true,
-    val setConfigs: List<WorkoutTaskSetConfigInput>? = null
+    val setConfigs: List<WorkoutTaskSetConfigInput>? = null,
+    val distance: BigDecimal? = null,
+    val distanceUnit: String? = null,
+    val targetRpe: Int? = null,
+    val resistance: BigDecimal? = null,
+    val intervalSequence: String? = null,
+    val programmedMetrics: String? = null
 ) {
     companion object {
         /** Lift a workout-save task payload into the template shape. */
@@ -280,7 +318,13 @@ data class WorkoutPhaseTemplateTaskInput(
             restTypeId = input.restTypeId,
             restMovementId = input.restMovementId,
             sameAcrossSets = input.sameAcrossSets,
-            setConfigs = input.setConfigs
+            setConfigs = input.setConfigs,
+            distance = input.distance,
+            distanceUnit = input.distanceUnit,
+            targetRpe = input.targetRpe,
+            resistance = input.resistance,
+            intervalSequence = input.intervalSequence,
+            programmedMetrics = input.programmedMetrics
         )
     }
 }

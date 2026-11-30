@@ -71,6 +71,10 @@ class WorkoutDetailViewModel : ViewModel() {
             return fromIds.ifEmpty { workout.equipment }
         }
 
+    /** "Muscles Worked" names from the workout's anatomy ids (PRD §22.2 anatomy information). */
+    val anatomyNames: List<String>
+        get() = workout.anatomyIds.mapNotNull { ClassificationStore.anatomyName(it.toString()) }.distinct().sorted()
+
     val phaseSummaries: List<WorkoutPhaseSummary> get() = WorkoutStructure.summaries(workout.phases)
 
     val exerciseCount: Int get() = workout.allTasks.count { it.isMovement }

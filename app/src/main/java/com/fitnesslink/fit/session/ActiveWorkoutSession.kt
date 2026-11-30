@@ -141,10 +141,18 @@ object ActiveWorkoutSession {
     private var baseRequiredIterations: Map<String, Int> = emptyMap()
 
     private var registeredTasks: Map<String, WorkoutTask> = emptyMap()
+    /** The registered task list in workout order — what [progressTally] walks. */
+    private var registeredTaskList: List<WorkoutTask> = emptyList()
 
     /** The set the interactive cursor is on — reported as ACTIVE until it has an outcome. */
     var activeSet: ActiveSetKey? = null
         set(value) { field = value; bump() }
+
+    /**
+     * Master Workout PRD §27: the exercise the user last logged or selected in any mode — Playlist's
+     * CURRENT EXERCISE while it still has incomplete entries. In memory only; never reorders anything.
+     */
+    var focusTaskId: String? = null
 
     private var legacyCompletedTaskIds: Set<String> = emptySet()
 
@@ -179,7 +187,17 @@ object ActiveWorkoutSession {
     // MARK: - Derived
 
     val completedTaskIds: Set<String> get() = progress.completedTaskIds(requiredIterations)
-    val completionPercent: Int get() = progress.completionPercent(requiredIterations)
+    /**
+     * Master Workout PRD §26: completed ÷ current total progress units (sets, round entries,
+     * work intervals, EMOM rounds, AMRAP blocks; rests excluded). Session adds / removes change
+     * the denominator.
+     */
+    val progressTally: WorkoutProgressUnits.Tally
+        get() = if (registeredTaskList.isEmpty()) WorkoutProgressUnits.Tally(progress.completedSetCount(requiredIterations), requiredIterations.values.sum())
+        else WorkoutProgressUnits.tally(registeredTaskList, progress, requiredIterations)
+    val completionPercent: Int get() = progressTally.percent
+    /** Finish Workout gate (PRD §29.2 FIN-01): at least one completed activity. */
+    val hasCompletedActivity: Boolean get() = progressTally.hasCompletedActivity
     val completedSetCount: Int get() = progress.completedSetCount(requiredIterations)
     val requiredSetCount: Int get() = requiredIterations.values.sum()
     val unresolvedTaskIds: Set<String> get() = progress.unresolvedTaskIds(requiredIterations)
@@ -318,7 +336,9 @@ object ActiveWorkoutSession {
         requiredIterations = emptyMap()
         baseRequiredIterations = emptyMap()
         registeredTasks = emptyMap()
+        registeredTaskList = emptyList()
         activeSet = null
+        focusTaskId = null
         legacyCompletedTaskIds = emptySet()
         intervalSnapshot = null
         programId = null
@@ -442,6 +462,7 @@ object ActiveWorkoutSession {
     fun logSet(taskId: String, setNumber: Int, weightLbs: Double?, reps: Int, durationSeconds: Int? = null,
                distance: Double? = null, distanceUnit: String? = null,
                rpe: Int? = null, speedMph: Double? = null, incline: Double? = null) {
+        focusTaskId = taskId
         val unit = DistanceUnit.fromWire(distanceUnit)
         val loggedDistance = if (unit != null && distance != null && distance > 0) DistanceValue(distance, unit) else null
         val byTask = (actualSetLogs[taskId] ?: emptyMap()).toMutableMap()
@@ -494,6 +515,7 @@ object ActiveWorkoutSession {
         for ((taskId, plan) in progress.setPlans) if (required[taskId] != null) required[taskId] = maxOf(plan.size, 1)
         requiredIterations = required
         registeredTasks = tasks.associateBy { it.id }
+        registeredTaskList = tasks
         MovementHistoryStore.seedIfNeeded(tasks.mapNotNull { if (it.isMovement) it.movementId else null })
         if (legacyCompletedTaskIds.isEmpty()) { bump(); return }
         for (id in legacyCompletedTaskIds) requiredIterations[id]?.let { progress.completeExercise(id, it) }
@@ -520,7 +542,7 @@ object ActiveWorkoutSession {
     fun isSetLogged(taskId: String, iteration: Int): Boolean = progress.isLogged(taskId, iteration)
     fun exerciseState(taskId: String): ExerciseState = progress.exerciseState(taskId, required(taskId))
 
-    fun completeSet(taskId: String, iteration: Int, durationSeconds: Int? = null) { progress.complete(taskId, iteration, durationSeconds); persistProgress() }
+    fun completeSet(taskId: String, iteration: Int, durationSeconds: Int? = null) { focusTaskId = taskId; progress.complete(taskId, iteration, durationSeconds); persistProgress() }
     fun skipSet(taskId: String, iteration: Int) { progress.skipSet(taskId, iteration); persistProgress() }
 
     /** EMOM block exit (PRD §7.2): every round's outcome written onto its member's iteration in one persist. */
@@ -593,6 +615,7 @@ object ActiveWorkoutSession {
      * either way — the history id is deterministic and a draft is one entry.
      */
     fun updateSetValues(task: WorkoutTask, setNumber: Int, values: TaskSetConfig) {
+        focusTaskId = task.id
         val v = values.copy(setNumber = setNumber)
         if (isSetCompleted(task.id, setNumber)) {
             logValues(task.id, setNumber, v)
@@ -609,6 +632,7 @@ object ActiveWorkoutSession {
      */
     fun toggleSetCompletion(task: WorkoutTask, setNumber: Int) {
         val id = task.id
+        focusTaskId = id
         if (isSetCompleted(id, setNumber)) {
             // clearLoggedSet → SessionProgress.clearLog puts a completed set (logged or not) back to
             // upcoming and drops its live history row; the values come back as a draft.
@@ -731,6 +755,29 @@ object ActiveWorkoutSession {
         val found = progress.unconfirmedSets()
         if (found.isEmpty()) return emptyList()
         return tasks.flatMap { task -> found.filter { it.taskId == task.id }.map { task to it.iteration } }
+    }
+
+    // MARK: Replace / remove protection (Master Workout PRD §25.6)
+
+    /** What the user has done on an exercise this session. */
+    fun activity(taskId: String): PlaylistGuidance.ExerciseActivity =
+        PlaylistGuidance.activity(taskId, progress, required(taskId), actualSetLogs[taskId])
+
+    /**
+     * Drop the session entries of an exercise that was never performed before it is replaced or
+     * removed: drafts (typed or carried forward), added sets and added metrics. Confirmed entries
+     * are never touched — callers only reach this for NONE / UNCONFIRMED_METRICS — so nothing
+     * transfers to the replacement.
+     */
+    fun discardUnperformedEntries(taskId: String) {
+        if (activity(taskId) == PlaylistGuidance.ExerciseActivity.PERFORMED) return
+        val n = maxOf(setCount(taskId), required(taskId))
+        for (i in 1..maxOf(n, 0)) progress.setDraft(taskId, i, null, userModified = false)
+        progress.setSetPlan(taskId, null)
+        progress.setAddedMetrics(taskId, emptyList())
+        baseRequiredIterations[taskId]?.let { requiredIterations = requiredIterations + (taskId to it) }
+        if (focusTaskId == taskId) focusTaskId = null
+        persistProgress()
     }
 
     /** The unconfirmed-set alert's rows for a workout's tasks. */

@@ -79,7 +79,16 @@ data class WorkoutPhaseTemplateTask(
     val sameAcrossSets: Boolean = true,
     val setConfigs: List<WorkoutPhaseTemplateSetConfig> = emptyList(),
     val movementName: String = "",
-    val movementThumbnailUrl: String? = null
+    val movementThumbnailUrl: String? = null,
+    val distance: Double? = null,
+    val distanceUnit: String? = null,
+    // Master Workout PRD §1 (raw wire shapes; mapped onto WorkoutTask by WorkoutRowOps.taskRowsFromTemplate).
+    val targetRpe: Int? = null,
+    val resistance: Double? = null,
+    /** "alternate" | "sequential"; null = alternate. */
+    val intervalSequence: String? = null,
+    /** CSV of `ProgramMetric` keys; null = derive. */
+    val programmedMetrics: String? = null
 ) {
     class Adapter : TolerantAdapterFactory<WorkoutPhaseTemplateTask>(WorkoutPhaseTemplateTask::class.java)
 }
@@ -91,7 +100,10 @@ data class WorkoutPhaseTemplateSetConfig(
     val weightKg: Int? = null,
     val durationSeconds: Int? = null,
     val isDropSet: Boolean = false,
-    val isWarmup: Boolean = false
+    val isWarmup: Boolean = false,
+    val distance: Double? = null,
+    val distanceUnit: String? = null,
+    val targetRpe: Int? = null
 )
 
 /** `POST /workout-phase-templates` body. */

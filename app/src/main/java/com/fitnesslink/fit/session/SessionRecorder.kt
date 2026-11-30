@@ -47,7 +47,7 @@ object SessionRecorder {
         rpe: Int?
     ) {
         val userId = DatabaseManager.user()?.id ?: "user1"
-        val completionPercent = progress.completionPercent(requiredIterations)
+        val completionPercent = WorkoutProgressUnits.tally(workoutTasks, progress, requiredIterations).percent
         val rows = SessionHistoryRows.build(workoutTasks, actualSetLogs, progress, requiredIterations)
         val performed = rows.filter { it.isPerformed }
         val performedTaskIds = performed.map { it.task.id }.toSet()

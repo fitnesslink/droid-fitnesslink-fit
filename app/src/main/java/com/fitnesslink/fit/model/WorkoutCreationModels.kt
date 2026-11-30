@@ -47,7 +47,10 @@ data class TaskSetConfig(
     val isDropSet: Boolean = false,
     val isWarmup: Boolean = false,
     val durationSeconds: Int? = null,
-    /** Logged distance for cardio / distance work, in [distanceUnit] ("km" | "mi"). Session logs only. */
+    /**
+     * Distance for cardio / distance work, in [distanceUnit] ("km" | "mi"). On a session log it is
+     * the logged value; on a programmed set config (Master Workout PRD §1) it is the per-set target.
+     */
     val distance: Double? = null,
     val distanceUnit: String? = null,
     /**
@@ -57,7 +60,12 @@ data class TaskSetConfig(
      */
     val rpe: Int? = null,
     val speedMph: Double? = null,
-    val incline: Double? = null
+    val incline: Double? = null,
+    /**
+     * Master Workout PRD §1: programmed per-set Target RPE (1–10), wire `targetRpe`. Separate from
+     * the logged [rpe] — a target is never written into the actual value or vice versa.
+     */
+    val targetRpe: Int? = null
 ) {
     /** The logged distance with its unit, when both are present. */
     val distanceValue: DistanceValue?
@@ -155,10 +163,13 @@ data class IntervalPlan(
 )
 
 /**
- * Pure timing math for interval blocks. Semantics (2026-09 HIIT PRD):
- * - No rest after the final round of a set: `setSeconds = rounds×work + (rounds−1)×rest`.
+ * Pure timing math for interval blocks. Semantics (Master Workout PRD §6, §13.3, §14.3):
+ * - Tabata: every round INCLUDING the last ends with its rest — `setSeconds = rounds×(work+rest)`,
+ *   so `T = (W+R)·N·C + B·(C−1)` (1 cycle 4:00, 2 cycles B60 9:00, 3 cycles 14:00).
+ * - HIIT: no rest after the final round of a cycle — `setSeconds = rounds×work + (rounds−1)×rest`,
+ *   so `T = W·N·C + R·(N−1)·C + B·(C−1)`.
  * - EMOM and AMRAP sets are exactly the window.
- * - `blockSeconds = sets×setSeconds + (sets−1)×betweenSetsRest`.
+ * - `blockSeconds = sets×setSeconds + (sets−1)×betweenSetsRest` ("sets" = PRD cycles).
  * - The prepare countdown is a lead-in, excluded from `blockSeconds`.
  */
 object IntervalMath {
@@ -194,7 +205,7 @@ object IntervalMath {
                 IntervalPlan(
                     mode = resolvedMode, workSeconds = work, restSeconds = rest,
                     roundsPerSet = rounds, sets = sets, betweenSetsRestSeconds = setRest,
-                    windowSeconds = rounds * work + maxOf(0, rounds - 1) * rest
+                    windowSeconds = cycleSeconds(resolvedMode, rounds, work, rest)
                 )
             }
             IntervalMode.EMOM -> EmomMath.plan(lead, exerciseCount, rowTotalRounds).intervalPlan
@@ -209,13 +220,30 @@ object IntervalMath {
         }
     }
 
-    /** Seconds for one pass through the rounds. */
+    /** Seconds for one pass through the rounds (one PRD cycle). */
     fun setSeconds(plan: IntervalPlan): Int = when (plan.mode) {
-        IntervalMode.TABATA, IntervalMode.HIIT -> {
-            val rounds = maxOf(0, plan.roundsPerSet)
-            rounds * plan.workSeconds + maxOf(0, rounds - 1) * plan.restSeconds
-        }
+        IntervalMode.TABATA, IntervalMode.HIIT -> cycleSeconds(plan.mode, plan.roundsPerSet, plan.workSeconds, plan.restSeconds)
         IntervalMode.EMOM, IntervalMode.AMRAP -> plan.windowSeconds
+    }
+
+    /** One Tabata / HIIT cycle: Tabata keeps the final rest, HIIT drops it. */
+    fun cycleSeconds(mode: IntervalMode, rounds: Int, work: Int, rest: Int): Int {
+        val n = maxOf(0, rounds)
+        val w = maxOf(0, work)
+        val r = maxOf(0, rest)
+        return if (mode == IntervalMode.TABATA) n * (w + r) else n * w + maxOf(0, n - 1) * r
+    }
+
+    /** True when the final round of each cycle is followed by its own rest (Tabata only). */
+    fun restsAfterFinalRound(mode: IntervalMode): Boolean = mode == IntervalMode.TABATA
+
+    /**
+     * Master Workout PRD §6 total for raw Tabata / HIIT values — W work, R rest, N rounds per
+     * cycle, C cycles, B rest between cycles. Matches [blockSeconds] of the equivalent plan.
+     */
+    fun totalSeconds(mode: IntervalMode, work: Int, rest: Int, rounds: Int, cycles: Int, betweenCyclesRest: Int): Int {
+        val c = maxOf(1, cycles)
+        return c * cycleSeconds(mode, rounds, work, rest) + (c - 1) * maxOf(0, betweenCyclesRest)
     }
 
     /** True total for the block — every set plus the between-sets rests (n − 1 gaps). Prepare excluded. */
@@ -270,9 +298,9 @@ object IntervalMath {
         }
     }
 
-    /** Rest that follows round [k]. EMOM plans carry no rest slot (rest is inside each interval); Tabata / HIIT skip the rest after the final round. */
+    /** Rest that follows round [k]. EMOM plans carry no rest slot (rest is inside each interval); Tabata rests after every round; HIIT skips the rest after the final round. */
     private fun restAfter(k: Int, rounds: Int, plan: IntervalPlan): Int {
-        if (plan.mode == IntervalMode.EMOM) return plan.restSeconds
+        if (plan.mode == IntervalMode.EMOM || restsAfterFinalRound(plan.mode)) return plan.restSeconds
         return if (k < rounds) plan.restSeconds else 0
     }
 
@@ -336,7 +364,7 @@ data class IntervalMetrics(
             val sets = plan.sets
             when (mode) {
                 IntervalMode.TABATA, IntervalMode.HIIT -> {
-                    lines.add(if (sets > 1) "$sets Sets · ${plan.roundsPerSet} Rounds Each" else "${plan.roundsPerSet} Rounds")
+                    lines.add(if (sets > 1) "$sets Cycles · ${plan.roundsPerSet} Rounds Each" else "${plan.roundsPerSet} Rounds")
                     lines.add("${plan.workSeconds}s Work · ${plan.restSeconds}s Rest")
                 }
                 IntervalMode.EMOM -> {
@@ -348,7 +376,7 @@ data class IntervalMetrics(
                     lines.add("${IntervalMath.formatTime(plan.windowSeconds)} Window")
                 }
             }
-            if (sets > 1) lines.add("$betweenSetsText Rest Between Sets")
+            if (sets > 1) lines.add("$betweenSetsText Rest Between Cycles")
             lines.add("Total Time: $totalText")
             return lines
         }
@@ -363,7 +391,7 @@ data class IntervalMetrics(
                     out.add(Tile("Work", "${plan.workSeconds}s"))
                     out.add(Tile("Rest", "${plan.restSeconds}s"))
                     out.add(Tile("Rounds", "${plan.roundsPerSet}"))
-                    out.add(Tile("Sets", "$sets"))
+                    out.add(Tile("Cycles", "$sets"))
                 }
                 IntervalMode.EMOM -> {
                     // Overview / Playlist tiles (§5): Duration, Interval, Rounds, Cycles — no Total tile.
@@ -371,10 +399,10 @@ data class IntervalMetrics(
                 }
                 IntervalMode.AMRAP -> {
                     out.add(Tile("Window", IntervalMath.formatTime(plan.windowSeconds)))
-                    if (sets > 1) out.add(Tile("Sets", "$sets"))
+                    if (sets > 1) out.add(Tile("Cycles", "$sets"))
                 }
             }
-            if (sets > 1) out.add(Tile("Rest Between Sets", betweenSetsText))
+            if (sets > 1) out.add(Tile("Rest Between Cycles", betweenSetsText))
             out.add(Tile("Total", totalText))
             return out
         }

@@ -28,6 +28,9 @@ import com.fitnesslink.fit.persistence.sessionQuickStartMeta
 import com.fitnesslink.fit.persistence.updateSessionQuickStartMeta
 import com.fitnesslink.fit.persistence.upsertSessionExerciseNote
 import com.fitnesslink.fit.session.ActiveWorkoutSession
+import com.fitnesslink.fit.workouts.programming.TrainingFocusCatalog
+import com.fitnesslink.fit.session.PlaylistGuidance
+import com.fitnesslink.fit.session.WorkoutProgressUnits
 import com.fitnesslink.fit.session.ExerciseRPE
 import com.fitnesslink.fit.session.QuickStartPlan
 import com.fitnesslink.fit.session.SessionAchievements
@@ -133,7 +136,19 @@ class QuickStartViewModel : ViewModel() {
     val loggedSetCount: Int get() = movementTasks.sumOf { loggedSets(it.id).size }
     /** Exercises added but never logged — dropped from the saved workout at Finish (PRD §30). */
     val unloggedExerciseCount: Int get() = movementTasks.count { loggedSets(it.id).isEmpty() }
-    private val loggedTaskIds: Set<String> get() = movementTasks.filter { loggedSets(it.id).isNotEmpty() }.map { it.id }.toSet()
+    /** Exercises with a logged OR completed entry (a set ticked without values still happened, PRD §28.6). */
+    private val loggedTaskIds: Set<String> get() = movementTasks.filter { loggedSets(it.id).isNotEmpty() || completedIterations(it.id).isNotEmpty() }.map { it.id }.toSet()
+
+    /** Set / round numbers completed this session, logged or not. */
+    fun completedIterations(taskId: String): List<Int> {
+        val n = maxOf(session.setCount(taskId), session.required(taskId))
+        return (1..maxOf(n, 0)).filter { session.isSetCompleted(taskId, it) }
+    }
+
+    /** Workout progress units (Master Workout PRD §26). */
+    val progressTally: WorkoutProgressUnits.Tally get() = session.progressTally
+    /** Finish Workout is unavailable until a valid completed activity (PRD §23.10); elapsed time alone isn't one. */
+    val canFinish: Boolean get() = PlaylistGuidance.canFinish(progressTally)
 
     // MARK: - Start / resume
 
@@ -151,7 +166,9 @@ class QuickStartViewModel : ViewModel() {
             val trimmed = name?.trim().orEmpty()
             workout = Workout(
                 id = UUID.randomUUID().toString().lowercase(Locale.US),
-                name = trimmed.ifEmpty { TrainingFocus.defaultWorkoutName(focus) },
+                // QS-03: "<Focus> · <MMM d>", renamable; the name stays independent of the focus (QS-05).
+                name = trimmed.ifEmpty { TrainingFocusCatalog.quickStartTitle(focus.name) },
+                trainingFocus = focus.name,
                 phases = emptyList()
             )
             isNewWorkout = true
@@ -190,6 +207,7 @@ class QuickStartViewModel : ViewModel() {
 
     fun changeFocus(newFocus: TrainingFocus) {
         focus = newFocus
+        if (workout.trainingFocus != newFocus.name) { workout = workout.copy(trainingFocus = newFocus.name); persistStructure() }
         DatabaseManager.updateSessionQuickStartMeta(session.sessionId, newFocus.name, true)
     }
 
@@ -417,8 +435,15 @@ class QuickStartViewModel : ViewModel() {
 
     /** Unconfirmed sets first (Universal Logging §11.3); "Finish Without Completing" then goes on to the usual confirmation. */
     fun requestFinish() {
+        if (!canFinish) return
         if (unconfirmedSetItems.isNotEmpty()) showUnconfirmedSets = true else showFinishConfirmation = true
     }
+
+    /** FIN-05: confirm one entry inside the end-of-workout sheet. */
+    fun confirmUnconfirmed(item: UnconfirmedSetItem) { session.toggleSetCompletion(item.task, item.setNumber); universalLogChanged() }
+
+    /** Every listed entry was confirmed inline — carry on with the finish. */
+    fun continueFinishAfterConfirming() { showUnconfirmedSets = false; requestFinish() }
 
     /** "Finish Without Completing": the entered values stay drafts, the sets stay incomplete. */
     fun finishWithoutCompleting() {
@@ -499,7 +524,8 @@ class QuickStartViewModel : ViewModel() {
         var changed = false
         val phases = workout.phases.map { phase ->
             val rows = phase.taskRows.map { row ->
-                val updated = QuickStartPlan.mirrorLogs(row) { loggedSets(it) }
+                // QSR-05: logged OR completed entries set the reusable rounds / sets.
+                val updated = QuickStartPlan.mirrorLogs(row, logs = { loggedSets(it) }, completed = { completedIterations(it) })
                 if (updated != row) changed = true
                 updated
             }

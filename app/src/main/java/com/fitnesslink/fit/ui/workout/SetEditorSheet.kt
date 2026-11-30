@@ -1,29 +1,44 @@
 package com.fitnesslink.fit.ui.workout
 
-import com.fitnesslink.fit.ui.theme.FLTheme
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddCircle
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.RemoveCircle
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -33,23 +48,45 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.fitnesslink.fit.model.IntervalMath
-import com.fitnesslink.fit.model.SetPreset
-import com.fitnesslink.fit.model.TaskSetConfig
+import com.fitnesslink.fit.model.IntervalMode
+import com.fitnesslink.fit.model.ProgramMetric
 import com.fitnesslink.fit.model.WeightUnit
 import com.fitnesslink.fit.model.WorkoutTask
+import com.fitnesslink.fit.persistence.DatabaseManager
+import com.fitnesslink.fit.persistence.exerciseHistorySets
+import com.fitnesslink.fit.persistence.exerciseNotes
+import com.fitnesslink.fit.session.ExerciseHistorySession
+import com.fitnesslink.fit.ui.session.ExerciseHistoryContent
 import com.fitnesslink.fit.ui.theme.FLPrimary
+import com.fitnesslink.fit.ui.theme.FLTheme
+import com.fitnesslink.fit.ui.workout.builder.RestProgrammingSheet
 import com.fitnesslink.fit.viewmodel.WorkoutEditorViewModel
+import com.fitnesslink.fit.viewmodel.addProgramMetric
+import com.fitnesslink.fit.viewmodel.applyQuickPreset
+import com.fitnesslink.fit.viewmodel.openExerciseHistory
+import com.fitnesslink.fit.viewmodel.removeProgramMetric
+import com.fitnesslink.fit.viewmodel.setEditIndividually
+import com.fitnesslink.fit.viewmodel.setProgramSets
+import com.fitnesslink.fit.viewmodel.setProgramValue
+import com.fitnesslink.fit.viewmodel.setSetProgramValue
 import com.fitnesslink.fit.workouts.WorkoutRowOps
+import com.fitnesslink.fit.workouts.programming.ProgramMetrics
+import com.fitnesslink.fit.workouts.programming.ProgrammingOps
+import com.fitnesslink.fit.workouts.programming.ProgrammingSummary
+import com.fitnesslink.fit.workouts.programming.QuickProgrammingPreset
+import java.util.Locale
 
 // MARK: - Shared editor controls
 
@@ -101,149 +138,379 @@ private fun restLabel(seconds: Int): String = when {
     else -> WorkoutRowOps.formatDuration(seconds)
 }
 
-// MARK: - Set editor (iOS SetEditorView)
+// MARK: - Universal Exercise Programming (Master Workout PRD §10, contract §3.3)
 
 /**
- * Inline set editor under an expanded movement row: Reps / Time toggle,
- * steppers, presets, per-set (or per-round) editing, rest between sets and
- * the coaching cue. [isGrouped] hides the sets-driven controls for superset /
- * circuit members; interval members only get a rep target (EMOM / AMRAP).
+ * Where an exercise programming card lives (PRD §10.3, §11, §12.4):
+ * - [Individual]: loose exercise — Quick Programming, Sets, rest between sets.
+ * - [BlockMember]: superset / circuit member — "Target (Per Round)", "Edit
+ *   Each Round Individually", rounds + rest owned by the block.
+ * - [IntervalMember]: Tabata / HIIT / AMRAP member — targets + Instructions;
+ *   the timing editor owns work / rest (Tabata / HIIT hide Duration).
+ */
+sealed class ProgrammingScope {
+    data object Individual : ProgrammingScope()
+    data class BlockMember(val rounds: Int, val kind: ProgrammingSummary.BlockKind) : ProgrammingScope()
+    data class IntervalMember(val mode: IntervalMode) : ProgrammingScope()
+}
+
+/**
+ * Expanded exercise programming card body (mock p5–6 / p8–9): View Exercise
+ * History, Quick Programming chips, Sets stepper, Target Metrics (+ Add
+ * Metric / remove), Edit Each Set (Round) Individually, Rest Between Sets
+ * chips + Custom, Instructions, Done. EMOM members keep their own editor
+ * (EMOM PRD) via [emomIntervalSeconds].
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SetEditorView(task: WorkoutTask, viewModel: WorkoutEditorViewModel, isGrouped: Boolean = false, emomIntervalSeconds: Int? = null) {
+fun ExerciseProgrammingEditor(
+    task: WorkoutTask,
+    viewModel: WorkoutEditorViewModel,
+    scope: ProgrammingScope = ProgrammingScope.Individual,
+    emomIntervalSeconds: Int? = null
+) {
     val taskId = task.id
-    val durationPresets = listOf(30, 60, 120, 300, 600)
-    val restPresets = listOf(15, 30, 45, 60, 120, 180, 300)
-    var showCustomDuration by remember(taskId) { mutableStateOf(false) }
-    var customMinutes by remember(taskId) { mutableStateOf("") }
-    var customSeconds by remember(taskId) { mutableStateOf("") }
-    var showCustomRest by remember(taskId) { mutableStateOf(task.restSeconds > 0 && !restPresets.contains(task.restSeconds)) }
-    var customRest by remember(taskId) { mutableStateOf(if (task.restSeconds > 0) "${task.restSeconds}" else "") }
-    val weightLbs = task.weightKg?.toDouble()
-
+    if (viewModel.exerciseHistoryContext?.taskId == taskId) {
+        ExerciseHistorySheet(task = task, onDismiss = { viewModel.exerciseHistoryContext = null })
+    }
     if (emomIntervalSeconds != null) {
         EmomMemberEditor(task, viewModel, emomIntervalSeconds)
         return
     }
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 4.dp)) {
-        if (task.isInterval) {
-            if (IntervalMath.usesRepTargets(task.intervalMode)) {
-                StepperWithLabel("Reps") {
-                    EditorStepper(task.reps, { viewModel.updateTaskSets(taskId, task.sets, it, weightLbs) }, min = 1, max = 100)
-                }
-            } else {
-                Text("Timed work — Work / Rest are set on the interval.", fontSize = 12.sp, color = FLTheme.colors.textSecondary)
+    val metrics = ProgramMetrics.resolved(task)
+    val excluded = when (scope) {
+        is ProgrammingScope.IntervalMember ->
+            if (scope.mode == IntervalMode.TABATA || scope.mode == IntervalMode.HIIT) setOf(ProgramMetric.DURATION) else emptySet()
+        else -> emptySet()
+    }
+    val shown = metrics.filter { !excluded.contains(it) }.ifEmpty { listOf(ProgramMetric.REPS) }
+    val isBlockMember = scope is ProgrammingScope.BlockMember
+    val unitWord = if (isBlockMember) "Round" else "Set"
+    val perSetCount = when (scope) {
+        is ProgrammingScope.BlockMember -> maxOf(1, scope.rounds)
+        else -> maxOf(1, task.sets)
+    }
+    val perSet = !task.sameAcrossSets && task.setConfigs.isNotEmpty() && scope !is ProgrammingScope.IntervalMember
+    var showCustomRest by remember(taskId) { mutableStateOf(false) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 6.dp)) {
+        if (scope is ProgrammingScope.Individual) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { HistoryButton { viewModel.openExerciseHistory(taskId) } }
+            QuickProgrammingRow(task, metrics) { viewModel.applyQuickPreset(it, taskId) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Sets", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = FLTheme.colors.textPrimary, modifier = Modifier.weight(1f))
+                EditorStepper(maxOf(1, task.sets), { viewModel.setProgramSets(it, taskId) }, min = 1, max = 20, valueWidth = 32)
             }
         } else {
-            // Reps / Time toggle
-            Row(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(FLTheme.colors.background)) {
-                ModePill("Reps", !task.usesDuration, Modifier.weight(1f)) { viewModel.setUsesDuration(taskId, false); showCustomDuration = false }
-                ModePill("Time", task.usesDuration, Modifier.weight(1f)) { viewModel.setUsesDuration(taskId, true) }
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.Bottom) {
-                if (!isGrouped) {
-                    StepperWithLabel("Sets") {
-                        EditorStepper(task.sets, { newSets ->
-                            if (task.usesDuration) viewModel.updateTaskDuration(taskId, newSets, task.durationSeconds ?: 60, weightLbs)
-                            else viewModel.updateTaskSets(taskId, newSets, task.reps, weightLbs)
-                        }, min = 1, max = 10)
-                    }
-                }
-                if (!task.usesDuration) {
-                    StepperWithLabel("Reps") {
-                        EditorStepper(task.reps, { viewModel.updateTaskSets(taskId, task.sets, it, weightLbs) }, min = 1, max = 100)
-                    }
-                    WeightField(
-                        lbs = weightLbs,
-                        onChangeLbs = { viewModel.updateTaskSets(taskId, task.sets, task.reps, it) }
-                    )
-                }
-            }
-
-            if (task.usesDuration) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Duration", fontSize = 11.sp, color = FLTheme.colors.textSecondary)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        durationPresets.forEach { secs ->
-                            EditorChip(WorkoutRowOps.formatDuration(secs), task.durationSeconds == secs && !showCustomDuration, onClick = {
-                                showCustomDuration = false
-                                viewModel.updateTaskDuration(taskId, maxOf(task.sets, 1), secs, weightLbs)
-                            })
-                        }
-                        EditorChip("Custom", showCustomDuration, onClick = {
-                            showCustomDuration = !showCustomDuration
-                            if (showCustomDuration) {
-                                val s = task.durationSeconds ?: 60
-                                customMinutes = "${s / 60}"; customSeconds = String.format(java.util.Locale.US, "%02d", s % 60)
-                            }
-                        })
-                    }
-                    if (showCustomDuration) {
-                        fun commit() {
-                            val m = customMinutes.toIntOrNull()?.coerceAtLeast(0) ?: 0
-                            val s = customSeconds.toIntOrNull()?.coerceIn(0, 59) ?: 0
-                            val total = m * 60 + s
-                            if (total > 0) viewModel.updateTaskDuration(taskId, maxOf(task.sets, 1), total, weightLbs)
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            SmallNumberField(customMinutes, "min", 56) { customMinutes = it.filter(Char::isDigit); commit() }
-                            Text(":", fontWeight = FontWeight.SemiBold)
-                            SmallNumberField(customSeconds, "ss", 56) { customSeconds = it.filter(Char::isDigit); commit() }
-                        }
-                    }
-                }
-            }
-
-            if (!task.usesDuration && !isGrouped) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SetPreset.presets.forEach { preset ->
-                        EditorChip(preset.label, task.sets == preset.sets && task.reps == preset.reps, onClick = { viewModel.applyPreset(taskId, preset) })
-                    }
-                }
-            }
-
-            HorizontalDivider()
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(if (isGrouped) "Different weight each round" else "Edit each set individually", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                Text(
+                    if (isBlockMember) "Target (Per Round)" else "Target",
+                    fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = FLTheme.colors.textPrimary, modifier = Modifier.weight(1f)
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { viewModel.openExerciseHistory(taskId) }.padding(4.dp)
+                ) {
+                    Icon(Icons.Filled.History, contentDescription = null, tint = FLPrimary, modifier = Modifier.size(14.dp))
+                    Text("View Exercise History", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = FLPrimary)
+                }
+            }
+        }
+
+        // Target metrics: exercise-level fields (all of them in uniform mode), then the per-set table.
+        val fieldMetrics = if (perSet) shown.filter { !it.supportsPerSet } else shown
+        if (scope is ProgrammingScope.Individual && !perSet) {
+            Text("Target Metrics", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = FLTheme.colors.textPrimary)
+        }
+        if (fieldMetrics.isNotEmpty()) {
+            fieldMetrics.chunked(3).forEach { chunk ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    chunk.forEach { m ->
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            MetricLabel(m, removable = shown.size > 1) { viewModel.removeProgramMetric(m, taskId) }
+                            MetricInput(m, ProgrammingOps.value(m, task), key = "$taskId-$m") { viewModel.setProgramValue(m, it, taskId) }
+                        }
+                    }
+                    repeat(3 - chunk.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+        if (perSet) {
+            PerSetTable(task, shown.filter { it.supportsPerSet }, unitWord, removable = shown.size > 1,
+                onRemove = { viewModel.removeProgramMetric(it, taskId) },
+                onChange = { m, set, v -> viewModel.setSetProgramValue(m, v, set, taskId) })
+        }
+        AddMetricButton(ProgramMetrics.addable(metrics, excluded)) { viewModel.addProgramMetric(it, taskId) }
+
+        if (scope !is ProgrammingScope.IntervalMember) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Edit Each $unitWord Individually", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = FLTheme.colors.textPrimary, modifier = Modifier.weight(1f))
                 Switch(
                     checked = !task.sameAcrossSets,
-                    onCheckedChange = { if (isGrouped) viewModel.togglePerRound(taskId) else viewModel.toggleSameAcrossSets(taskId) },
+                    onCheckedChange = { on -> viewModel.setEditIndividually(on, taskId, perSetCount, grouped = isBlockMember) },
                     colors = SwitchDefaults.colors(checkedTrackColor = FLPrimary)
                 )
             }
-            if (!task.sameAcrossSets) PerSetRows(task, viewModel, perRowLabel = if (isGrouped) "Round" else "Set")
+        }
 
-            if (!isGrouped) {
-                HorizontalDivider()
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Rest Between Sets", fontSize = 11.sp, color = FLTheme.colors.textSecondary)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        EditorChip("None", task.restSeconds == 0 && !showCustomRest, onClick = { showCustomRest = false; viewModel.updateExerciseRest(taskId, 0) })
-                        restPresets.forEach { secs ->
-                            EditorChip(restLabel(secs), task.restSeconds == secs && !showCustomRest, onClick = { showCustomRest = false; viewModel.updateExerciseRest(taskId, secs) })
-                        }
-                        EditorChip("Custom", showCustomRest, onClick = {
-                            showCustomRest = !showCustomRest
-                            if (showCustomRest) customRest = if (task.restSeconds > 0) "${task.restSeconds}" else ""
-                        })
+        if (scope is ProgrammingScope.Individual) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Rest Between Sets", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = FLTheme.colors.textPrimary)
+                val presets = ProgrammingSummary.restPresets
+                val custom = task.restSeconds > 0 && !presets.contains(task.restSeconds)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    presets.forEach { secs ->
+                        EditorChip(ProgrammingSummary.restChip(secs), task.restSeconds == secs, onClick = { viewModel.updateExerciseRest(taskId, secs) })
                     }
-                    if (showCustomRest) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            SmallNumberField(customRest, "60", 64) { raw ->
-                                customRest = raw.filter(Char::isDigit)
-                                customRest.toIntOrNull()?.takeIf { it > 0 }?.let { viewModel.updateExerciseRest(taskId, it) }
-                            }
-                            Text("seconds", fontSize = 11.sp, color = FLTheme.colors.textSecondary)
+                    EditorChip(if (custom) ProgrammingSummary.clock(task.restSeconds) else "Custom", custom, onClick = { showCustomRest = true })
+                }
+            }
+        }
+
+        if (scope is ProgrammingScope.BlockMember) {
+            Text(
+                ProgrammingSummary.inheritedRounds(scope.rounds, scope.kind),
+                fontSize = 12.sp, color = FLTheme.colors.textSecondary
+            )
+        }
+
+        InstructionsField(
+            value = task.instructions ?: "", onValueChange = { viewModel.updateInstructions(taskId, it) },
+            label = "Instructions (Optional)", placeholder = "Add instructions, form cues, or notes…"
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Text(
+                "Done", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = FLPrimary,
+                modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { viewModel.expandedTaskId = null }.padding(horizontal = 8.dp, vertical = 4.dp)
+            )
+        }
+    }
+
+    if (showCustomRest) {
+        RestProgrammingSheet(
+            initialSeconds = task.restSeconds.takeIf { it > 0 } ?: 60,
+            title = ProgrammingSummary.RestContext.BETWEEN_SETS.title, confirmLabel = "Done",
+            onConfirm = { viewModel.updateExerciseRest(taskId, it); showCustomRest = false },
+            onDismiss = { showCustomRest = false }
+        )
+    }
+}
+
+@Composable
+private fun HistoryButton(onClick: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier
+            .clip(RoundedCornerShape(16.dp))
+            .border(1.dp, FLPrimary, RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+    ) {
+        Icon(Icons.Filled.BarChart, contentDescription = null, tint = FLPrimary, modifier = Modifier.size(14.dp))
+        Text("View Exercise History", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FLPrimary)
+    }
+}
+
+@Composable
+private fun QuickProgrammingRow(task: WorkoutTask, metrics: List<ProgramMetric>, onPick: (QuickProgrammingPreset) -> Unit) {
+    val timed = ProgramMetrics.usesDuration(metrics)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Quick Programming", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = FLTheme.colors.textPrimary)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            QuickProgrammingPreset.presets(timed).forEach { preset ->
+                EditorChip(preset.label, preset.matches(task), onClick = { onPick(preset) })
+            }
+        }
+    }
+}
+
+/** Field label: "Reps", "Weight (lbs)", "Target RPE (Optional)", "Distance (mi)" … */
+internal fun metricFieldLabel(metric: ProgramMetric): String = when (metric) {
+    ProgramMetric.REPS -> "Reps"
+    ProgramMetric.DURATION -> "Duration"
+    ProgramMetric.RPE -> "Target RPE (Optional)"
+    else -> metric.unit?.let { "${metric.label} ($it)" } ?: metric.label
+}
+
+@Composable
+private fun MetricLabel(metric: ProgramMetric, removable: Boolean, onRemove: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(metricFieldLabel(metric), fontSize = 11.sp, color = FLTheme.colors.textSecondary, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+        if (removable) {
+            Icon(
+                Icons.Filled.Close, contentDescription = "Remove ${metric.label}", tint = FLTheme.colors.textTertiary,
+                modifier = Modifier.size(16.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onRemove).padding(2.dp)
+            )
+        }
+    }
+}
+
+private fun formatMetricValue(metric: ProgramMetric, value: Double?): String {
+    val v = value ?: return ""
+    return when (metric) {
+        ProgramMetric.DURATION -> ProgrammingSummary.clock(v.toInt())
+        ProgramMetric.REPS, ProgramMetric.RPE -> v.toInt().toString()
+        else -> if (Math.rint(v) == v) v.toLong().toString() else String.format(Locale.US, "%.1f", v)
+    }
+}
+
+private fun parseMetricValue(metric: ProgramMetric, text: String): Double? = when (metric) {
+    ProgramMetric.DURATION -> WorkoutRowOps.parseSetDuration(text)?.toDouble()
+    else -> text.trim().toDoubleOrNull()
+}
+
+/** One target field: RPE is a 1–10 picker; duration takes `m:ss` or seconds; the rest are numbers. Commits as you type. */
+@Composable
+internal fun MetricInput(metric: ProgramMetric, value: Double?, key: String, modifier: Modifier = Modifier, onCommit: (Double?) -> Unit) {
+    if (metric == ProgramMetric.RPE) {
+        RpePicker(value?.toInt(), modifier) { onCommit(it?.toDouble()) }
+        return
+    }
+    var text by remember(key) { mutableStateOf(formatMetricValue(metric, value)) }
+    var focused by remember(key) { mutableStateOf(false) }
+    LaunchedEffect(value) { if (!focused && parseMetricValue(metric, text) != value) text = formatMetricValue(metric, value) }
+    val keyboard = when (metric) {
+        ProgramMetric.REPS -> KeyboardType.Number
+        ProgramMetric.DURATION -> KeyboardType.Ascii
+        else -> KeyboardType.Decimal
+    }
+    BasicTextField(
+        value = text,
+        onValueChange = { raw ->
+            text = if (metric == ProgramMetric.REPS) raw.filter(Char::isDigit).take(4) else raw.take(8)
+            val parsed = parseMetricValue(metric, text)
+            if (text.isBlank()) onCommit(null) else if (parsed != null) onCommit(parsed)
+        },
+        singleLine = true,
+        textStyle = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, color = FLTheme.colors.textPrimary),
+        cursorBrush = SolidColor(FLPrimary),
+        keyboardOptions = KeyboardOptions(keyboardType = keyboard),
+        modifier = modifier
+            .fillMaxWidth()
+            .height(36.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(FLTheme.colors.background)
+            .border(1.dp, if (focused) FLPrimary else FLTheme.colors.border, RoundedCornerShape(8.dp))
+            .onFocusChanged { state ->
+                focused = state.isFocused
+                if (!state.isFocused) text = formatMetricValue(metric, value)
+            },
+        decorationBox = { inner ->
+            Box(Modifier.fillMaxWidth().padding(horizontal = 6.dp), contentAlignment = Alignment.Center) {
+                if (text.isEmpty()) Text(if (metric == ProgramMetric.DURATION) "0:30" else "–", fontSize = 15.sp, color = FLTheme.colors.textTertiary)
+                inner()
+            }
+        }
+    )
+}
+
+/** Target RPE 1–10 (optional): "7 ⌄", or "–" when unset. */
+@Composable
+private fun RpePicker(value: Int?, modifier: Modifier = Modifier, onChange: (Int?) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box(modifier) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(36.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(FLTheme.colors.background)
+                .border(1.dp, FLTheme.colors.border, RoundedCornerShape(8.dp))
+                .clickable { open = true }
+                .semantics { contentDescription = "Target RPE ${value ?: "not set"}" }
+        ) {
+            Text(value?.toString() ?: "–", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = if (value == null) FLTheme.colors.textTertiary else FLTheme.colors.textPrimary)
+            Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null, tint = FLTheme.colors.textTertiary, modifier = Modifier.size(16.dp))
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(text = { Text("None") }, onClick = { open = false; onChange(null) })
+            (1..10).forEach { n -> DropdownMenuItem(text = { Text("$n") }, onClick = { open = false; onChange(n) }) }
+        }
+    }
+}
+
+@Composable
+private fun AddMetricButton(options: List<ProgramMetric>, onAdd: (ProgramMetric) -> Unit) {
+    if (options.isEmpty()) return
+    var open by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxWidth()) {
+        Row(
+            horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(36.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .border(1.dp, FLPrimary, RoundedCornerShape(18.dp))
+                .clickable { open = true }
+        ) {
+            Icon(Icons.Filled.Add, contentDescription = null, tint = FLPrimary, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("Add Metric", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FLPrimary)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.forEach { m ->
+                DropdownMenuItem(text = { Text(if (m == ProgramMetric.RPE) "Target RPE" else metricFieldLabel(m)) }, onClick = { open = false; onAdd(m) })
+            }
+        }
+    }
+}
+
+/** "Edit Each Set Individually" table (mock p6): Set n + one field per per-set metric. */
+@Composable
+private fun PerSetTable(
+    task: WorkoutTask, metrics: List<ProgramMetric>, unitWord: String, removable: Boolean,
+    onRemove: (ProgramMetric) -> Unit, onChange: (ProgramMetric, Int, Double?) -> Unit
+) {
+    if (metrics.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(unitWord, fontSize = 11.sp, color = FLTheme.colors.textSecondary, modifier = Modifier.width(40.dp))
+            metrics.forEach { m ->
+                Box(Modifier.weight(1f)) {
+                    MetricLabel(m, removable) { onRemove(m) }
+                }
+            }
+        }
+        task.setConfigs.sortedBy { it.setNumber }.forEach { config ->
+            key(config.id) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.width(40.dp), contentAlignment = Alignment.CenterStart) {
+                        Text(
+                            "${config.setNumber}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = FLTheme.colors.textPrimary,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.size(24.dp).clip(RoundedCornerShape(12.dp)).background(FLTheme.colors.surfaceMuted).padding(top = 3.dp)
+                        )
+                    }
+                    metrics.forEach { m ->
+                        MetricInput(m, ProgrammingOps.value(m, config), key = "${config.id}-$m", modifier = Modifier.weight(1f)) {
+                            onChange(m, config.setNumber, it)
                         }
                     }
                 }
             }
         }
+    }
+}
 
-        HorizontalDivider()
-        InstructionsField(value = task.instructions ?: "", onValueChange = { viewModel.updateInstructions(taskId, it) })
+/**
+ * View Exercise History (PRD §10.7): the Universal Logging history component,
+ * read-only — newest session expanded, empty state, programming untouched.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ExerciseHistorySheet(task: WorkoutTask, onDismiss: () -> Unit) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sessions = remember(task.id, task.movementId) {
+        runCatching {
+            val userId = DatabaseManager.user()?.id ?: "user1"
+            val found = DatabaseManager.exerciseHistorySets(task.movementId, task.name, userId)
+            val ids = found.sets.map { it.sessionId }.distinct()
+            ExerciseHistorySession.group(found.sets, found.names, DatabaseManager.exerciseNotes(task.movementId, task.name, ids))
+        }.getOrDefault(emptyList())
+    }
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = FLTheme.colors.background, contentColor = FLTheme.colors.textPrimary) {
+        ExerciseHistoryContent(task = task, sessions = sessions, onBack = onDismiss)
     }
 }
 
@@ -343,107 +610,4 @@ private fun SmallNumberField(value: String, placeholder: String, width: Int, onV
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         modifier = Modifier.width(width.dp)
     )
-}
-
-/**
- * Task-level load. Displays / parses in the preferred unit; storage stays
- * whole lbs (`weightKg` is lbs despite the name). Empty / 0 clears to bodyweight.
- */
-@Composable
-private fun WeightField(lbs: Double?, onChangeLbs: (Double?) -> Unit) {
-    var text by remember(lbs) { mutableStateOf(lbs?.takeIf { it > 0 }?.let { WeightUnit.displayNumber(fromLbs = it) } ?: "") }
-    StepperWithLabel("Weight") {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            OutlinedTextField(
-                value = text,
-                onValueChange = { raw ->
-                    text = raw
-                    val display = raw.toDoubleOrNull()
-                    val stored = display?.let { WeightUnit.storageLbs(fromDisplay = it) }?.let { Math.round(it).toDouble() }
-                    onChangeLbs(stored?.takeIf { it > 0 })
-                },
-                placeholder = { Text("0", textAlign = TextAlign.Center) },
-                singleLine = true,
-                textStyle = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                modifier = Modifier.width(72.dp)
-            )
-            Text(WeightUnit.current.label, fontSize = 11.sp, color = FLTheme.colors.textSecondary)
-        }
-    }
-}
-
-@Composable
-private fun PerSetRows(task: WorkoutTask, viewModel: WorkoutEditorViewModel, perRowLabel: String) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        task.setConfigs.sortedBy { it.setNumber }.forEach { config ->
-            key(config.id) { PerSetRow(task, config, viewModel, perRowLabel) }
-        }
-    }
-}
-
-@Composable
-private fun PerSetRow(task: WorkoutTask, config: TaskSetConfig, viewModel: WorkoutEditorViewModel, perRowLabel: String) {
-    var reps by remember(config.id) { mutableStateOf(if (config.reps > 0) "${config.reps}" else "") }
-    var duration by remember(config.id) { mutableStateOf((config.durationSeconds ?: 0).let { if (it > 0) WorkoutRowOps.formatDuration(it) else "" }) }
-    var weight by remember(config.id) { mutableStateOf(config.weightKg?.takeIf { it > 0 }?.let { WeightUnit.displayNumber(fromLbs = it) } ?: "") }
-    LaunchedEffect(config.reps) { if ((reps.toIntOrNull() ?: 0) != config.reps) reps = if (config.reps > 0) "${config.reps}" else "" }
-
-    fun lbs(): Double? = weight.toDoubleOrNull()?.let { WeightUnit.storageLbs(fromDisplay = it) }?.takeIf { it > 0 }
-
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("$perRowLabel ${config.setNumber}", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = FLTheme.colors.textSecondary, modifier = Modifier.width(64.dp))
-        if (task.usesDuration) {
-            // FTNSSLNK-511: timed sets are Time + Weight only (plank 0:30 /
-            // 0:45 / 1:00) — no per-set rep target. The draft text commits
-            // whenever it parses ("45" → 0:45, "1:30") and snaps back to m:ss
-            // when focus leaves, so a partial entry isn't clobbered mid-typing.
-            OutlinedTextField(
-                value = duration,
-                onValueChange = { raw ->
-                    duration = raw
-                    val total = WorkoutRowOps.parseSetDuration(raw)
-                    if (total != null && total > 0 && total != (config.durationSeconds ?: 0)) {
-                        viewModel.updateSetConfigDuration(task.id, config.setNumber, total, config.weightKg)
-                    }
-                },
-                placeholder = { Text("0:30") }, singleLine = true,
-                textStyle = TextStyle(fontSize = 14.sp, textAlign = TextAlign.Center),
-                // Ascii, not Number: "m:ss" needs the colon.
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
-                modifier = Modifier.width(70.dp).onFocusChanged { state ->
-                    if (!state.isFocused) {
-                        val secs = config.durationSeconds ?: 0
-                        duration = if (secs > 0) WorkoutRowOps.formatDuration(secs) else ""
-                    }
-                }
-            )
-        } else {
-            OutlinedTextField(
-                value = reps,
-                onValueChange = { raw ->
-                    reps = raw.filter(Char::isDigit)
-                    viewModel.updateSetConfig(task.id, config.setNumber, reps.toIntOrNull() ?: 0, config.weightKg, config.isDropSet)
-                },
-                placeholder = { Text("Reps") }, singleLine = true,
-                textStyle = TextStyle(fontSize = 14.sp, textAlign = TextAlign.Center),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.width(60.dp)
-            )
-            Text("reps", fontSize = 11.sp, color = FLTheme.colors.textSecondary)
-        }
-        OutlinedTextField(
-            value = weight,
-            onValueChange = { raw ->
-                weight = raw
-                val l = lbs()
-                if (task.usesDuration) viewModel.updateSetConfigDuration(task.id, config.setNumber, config.durationSeconds ?: 0, l)
-                else viewModel.updateSetConfig(task.id, config.setNumber, config.reps, l, config.isDropSet)
-            },
-            placeholder = { Text(WeightUnit.current.label) }, singleLine = true,
-            textStyle = TextStyle(fontSize = 14.sp, textAlign = TextAlign.Center),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.width(72.dp)
-        )
-        Text(WeightUnit.current.label, fontSize = 11.sp, color = FLTheme.colors.textSecondary)
-        Spacer(modifier = Modifier.weight(1f))
-    }
 }

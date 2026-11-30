@@ -139,7 +139,8 @@ class SessionProgressTests {
     @Test fun testRequiredIterationsUseSetsForLooseAndRoundsForGroupMembers() {
         val w = workout(listOf(TaskRow(task = movement("A", sets = 4)), supersetRow(listOf("B", "C"), rounds = 3), hiitRow(listOf("D", "E"), rounds = 6))).hydrateGroupRounds()
         val required = SessionProgress.requiredIterations(w.allTasks)
-        assertEquals(mapOf("A" to 4, "B" to 3, "C" to 3, "D" to 6, "E" to 6), required)
+        // HIIT N = 6 work intervals shared by D and E (PRD §26.3): 3 each.
+        assertEquals(mapOf("A" to 4, "B" to 3, "C" to 3, "D" to 3, "E" to 3), required)
         val rest = WorkoutTask(id = "R", isRest = true, restSeconds = 30)
         assertEquals("rests need nothing", emptyMap<String, Int>(), SessionProgress.requiredIterations(listOf(rest)))
         assertEquals("never below 1", mapOf("Z" to 1), SessionProgress.requiredIterations(listOf(movement("Z", sets = 0))))

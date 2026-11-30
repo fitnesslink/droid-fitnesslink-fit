@@ -160,7 +160,7 @@ private fun phaseStyle(runner: IntervalRunner): PhaseStyle = when (runner.phase)
     IntervalPhase.PREPARE -> PhaseStyle("GET READY", BlueTheme, false)
     IntervalPhase.WORK -> PhaseStyle("WORK", OrangeTheme, false)
     IntervalPhase.REST -> if (runner.emomPlan == null && runner.leadTask?.restType == RestType.ACTIVE_RECOVERY) PhaseStyle("ACTIVE RECOVERY", OrangeTheme, true) else PhaseStyle("REST", Color.Gray, false)
-    IntervalPhase.BETWEEN_SETS_REST -> PhaseStyle("REST BETWEEN SETS", BlueTheme, false)
+    IntervalPhase.BETWEEN_SETS_REST -> PhaseStyle(if (runner.intervalMode == IntervalMode.TABATA || runner.intervalMode == IntervalMode.HIIT) "REST BETWEEN CYCLES" else "REST BETWEEN SETS", BlueTheme, false)
     IntervalPhase.DONE -> PhaseStyle("DONE", Color.Gray, false)
 }
 
@@ -170,7 +170,7 @@ private fun RoundIndicator(runner: IntervalRunner) {
         runner.intervalMode == IntervalMode.AMRAP ->
             if (runner.setsTotal > 1) "SET ${maxOf(1, runner.currentSet)} OF ${runner.setsTotal} · ROUNDS: ${runner.roundsCompleted}" else "ROUNDS: ${runner.roundsCompleted}"
         runner.roundsTotal > 0 ->
-            if (runner.setsTotal > 1) "SET ${maxOf(1, runner.currentSet)} OF ${runner.setsTotal} · ROUND ${maxOf(1, runner.currentRound)} OF ${runner.roundsTotal}"
+            if (runner.setsTotal > 1) "CYCLE ${maxOf(1, runner.currentSet)} OF ${runner.setsTotal} · ROUND ${maxOf(1, runner.currentRound)} OF ${runner.roundsTotal}"
             else "ROUND ${maxOf(1, runner.currentRound)} OF ${runner.roundsTotal}"
         else -> null
     } ?: return

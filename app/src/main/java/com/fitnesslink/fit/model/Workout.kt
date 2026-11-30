@@ -25,6 +25,11 @@ data class Workout(
     /** All training levels in the server's canonical order. Source of truth for editing + save. */
     val trainingLevels: List<String> = emptyList(),
     val description: String = "",
+    /**
+     * Master Workout PRD §2: training focus label ("Full Body" or a custom
+     * label), wire `trainingFocus`. "" = none. Old servers omit the key.
+     */
+    val trainingFocus: String = "",
     val phases: List<WorkoutPhase> = emptyList(),
 
     // MARK: - API-aligned fields

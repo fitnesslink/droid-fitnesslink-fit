@@ -1,11 +1,15 @@
 package com.fitnesslink.fit.workouts
 
+import com.fitnesslink.fit.workouts.programming.ProgrammingOps
+import com.fitnesslink.fit.classification.ClassificationStore
 import com.fitnesslink.fit.model.EmomMath
 import com.fitnesslink.fit.model.ExerciseGroupType
 import com.fitnesslink.fit.model.IntervalMath
 import com.fitnesslink.fit.model.IntervalMode
 import com.fitnesslink.fit.model.IntervalPreset
+import com.fitnesslink.fit.model.IntervalSequence
 import com.fitnesslink.fit.model.MovementLibraryItem
+import com.fitnesslink.fit.model.ProgramMetric
 import com.fitnesslink.fit.model.RestType
 import com.fitnesslink.fit.model.TaskRow
 import com.fitnesslink.fit.model.TaskSetConfig
@@ -47,8 +51,22 @@ object WorkoutRowOps {
 
     // MARK: - Task factories
 
-    /** A fresh 3 × 10 movement task with the movement's media ids copied on. */
-    fun makeMovementTask(movement: MovementLibraryItem): WorkoutTask = WorkoutTask(
+    /**
+     * A fresh movement task with the movement's media ids copied on, seeded
+     * with its contextual programming (Master Workout PRD §10.3): rep
+     * exercises 3 × 10, timed 3 × 30 sec, cardio 1 × 10 min — shared by the
+     * builder, Quick Start and in-session adds.
+     */
+    fun makeMovementTask(movement: MovementLibraryItem): WorkoutTask =
+        ProgrammingOps.applyDefaultProgramming(baseMovementTask(movement), equipmentNames(movement))
+
+    /** Equipment names for the metric heuristic; empty when the taxonomy cache is cold / unavailable (JVM tests). */
+    private fun equipmentNames(movement: MovementLibraryItem): List<String> {
+        if (movement.equipmentIds.isEmpty()) return emptyList()
+        return runCatching { movement.equipmentIds.mapNotNull { ClassificationStore.equipmentName(it) } }.getOrDefault(emptyList())
+    }
+
+    private fun baseMovementTask(movement: MovementLibraryItem): WorkoutTask = WorkoutTask(
         id = lowercaseUuid(),
         name = movement.name,
         isMovement = true,
@@ -469,6 +487,7 @@ object WorkoutRowOps {
             intervalSets = old.intervalSets,
             intervalSetRestSeconds = old.intervalSetRestSeconds,
             intervalMode = new.intervalMode ?: old.intervalMode,
+            intervalSequence = old.intervalSequence,
             coachNotes = old.coachNotes,
             restTypeId = old.restTypeId,
             restMovementId = old.restMovementId,
@@ -484,7 +503,7 @@ object WorkoutRowOps {
         )
         val demoted = old.copy(
             roundRestSeconds = null, intervalWorkSeconds = null, intervalRestSeconds = null, intervalWindowSeconds = null,
-            intervalSets = null, intervalSetRestSeconds = null, restTypeId = null, coachNotes = null,
+            intervalSets = null, intervalSetRestSeconds = null, intervalSequence = null, restTypeId = null, coachNotes = null,
             restMovementId = null, restMovementName = null, restMovementThumbnailId = null, restMovementThumbnailUrl = null,
             restMovementVideoId = null, restMovementVideoUrl = null, restMovementVideoStatus = null,
             restMovementPhoneVideoId = null, restMovementPhoneVideoUrl = null, restMovementPhoneVideoStatus = null
@@ -671,8 +690,15 @@ object WorkoutRowOps {
                 sameAcrossSets = t.sameAcrossSets,
                 setConfigs = t.setConfigs.map {
                     TaskSetConfig(setNumber = it.setNumber, reps = it.reps, weightKg = it.weightKg?.toDouble(),
-                        isDropSet = it.isDropSet, isWarmup = it.isWarmup, durationSeconds = it.durationSeconds)
-                }
+                        isDropSet = it.isDropSet, isWarmup = it.isWarmup, durationSeconds = it.durationSeconds,
+                        distance = it.distance, distanceUnit = it.distanceUnit, targetRpe = it.targetRpe)
+                },
+                distance = t.distance,
+                distanceUnit = t.distanceUnit,
+                targetRpe = t.targetRpe,
+                resistance = t.resistance,
+                intervalSequence = if (mode != null) IntervalSequence.fromWire(t.intervalSequence) else null,
+                programmedMetrics = ProgramMetric.decodeCsv(t.programmedMetrics)
             )
         }
 
@@ -753,16 +779,30 @@ object WorkoutRowOps {
                 restMovementPhoneVideoId = t.restMovementPhoneVideoId ?: localTask.restMovementPhoneVideoId,
                 restMovementPhoneVideoUrl = t.restMovementPhoneVideoUrl ?: localTask.restMovementPhoneVideoUrl,
                 restMovementPhoneVideoStatus = t.restMovementPhoneVideoStatus ?: localTask.restMovementPhoneVideoStatus,
-                weightKg = t.weightKg ?: localTask.weightKg
+                weightKg = t.weightKg ?: localTask.weightKg,
+                // Master Workout PRD fields: servers without the columns drop them; keep the local values.
+                intervalSequence = t.intervalSequence ?: localTask.intervalSequence,
+                targetRpe = t.targetRpe ?: localTask.targetRpe,
+                resistance = t.resistance ?: localTask.resistance,
+                programmedMetrics = t.programmedMetrics ?: localTask.programmedMetrics,
+                distance = t.distance ?: localTask.distance,
+                distanceUnit = t.distanceUnit ?: localTask.distanceUnit
             )
             if (!localTask.sameAcrossSets && t.setConfigs.isEmpty()) t = t.copy(sameAcrossSets = false, setConfigs = localTask.setConfigs)
+            t = t.copy(setConfigs = restoreSetTargets(t.setConfigs, localTask.setConfigs))
             return t
         }
 
         fun restoreMember(task: WorkoutTask, localTask: WorkoutTask): WorkoutTask {
             var t = task.copy(usesDuration = localTask.usesDuration, durationSeconds = localTask.durationSeconds,
-                weightKg = task.weightKg ?: localTask.weightKg)
+                weightKg = task.weightKg ?: localTask.weightKg,
+                targetRpe = task.targetRpe ?: localTask.targetRpe,
+                resistance = task.resistance ?: localTask.resistance,
+                programmedMetrics = task.programmedMetrics ?: localTask.programmedMetrics,
+                distance = task.distance ?: localTask.distance,
+                distanceUnit = task.distanceUnit ?: localTask.distanceUnit)
             if (!localTask.sameAcrossSets && t.setConfigs.isEmpty()) t = t.copy(sameAcrossSets = false, setConfigs = localTask.setConfigs)
+            t = t.copy(setConfigs = restoreSetTargets(t.setConfigs, localTask.setConfigs))
             if (localTask.isInterval) t = t.copy(isInterval = true)
             t = t.copy(intervalMode = t.intervalMode ?: localTask.intervalMode)
             return t
@@ -797,6 +837,23 @@ object WorkoutRowOps {
             }.map { it.value }
         }
         return server.copy(phases = restampPhaseOrders(mergedPhases))
+    }
+
+    /**
+     * Per-set Target RPE / distance restored by set number when the server
+     * echo dropped them (servers without the Master Workout PRD columns).
+     */
+    private fun restoreSetTargets(server: List<TaskSetConfig>, local: List<TaskSetConfig>): List<TaskSetConfig> {
+        if (server.isEmpty() || local.isEmpty()) return server
+        val bySet = local.associateBy { it.setNumber }
+        return server.map { s ->
+            val l = bySet[s.setNumber] ?: return@map s
+            s.copy(
+                targetRpe = s.targetRpe ?: l.targetRpe,
+                distance = s.distance ?: l.distance,
+                distanceUnit = s.distanceUnit ?: l.distanceUnit
+            )
+        }
     }
 
     /** A workout the current user can edit directly (not a template, not shared in). */

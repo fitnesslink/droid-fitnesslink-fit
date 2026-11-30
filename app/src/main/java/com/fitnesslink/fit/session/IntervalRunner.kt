@@ -8,6 +8,7 @@ import com.fitnesslink.fit.model.IntervalPhase
 import com.fitnesslink.fit.model.IntervalPlan
 import com.fitnesslink.fit.model.TaskRow
 import com.fitnesslink.fit.model.WorkoutTask
+import com.fitnesslink.fit.workouts.programming.IntervalSequencer
 
 /**
  * Drives the work/rest state machine for an interval group. Port of iOS `IntervalRunner`.
@@ -77,6 +78,12 @@ class IntervalRunner(
     /** `groupId` of the block this runner drives — the key a snapshot is matched against on restore. */
     val groupId: String
     private val exercises: List<WorkoutTask>
+    /**
+     * Tabata / HIIT: member index for each work interval of ONE cycle
+     * ([IntervalSequencer.order] of the lead's `intervalSequence`), restarting at the first
+     * exercise every cycle (Master Workout PRD §6, §15.4). Empty for EMOM / AMRAP.
+     */
+    val sequenceOrder: List<Int>
     private val emomRecords = LinkedHashMap<Int, EmomRoundRecord>()
     val prepareSeconds: Int = maxOf(0, prepareSeconds)
 
@@ -123,14 +130,22 @@ class IntervalRunner(
             plan = IntervalPlan(IntervalMode.HIIT, 0, 0, 0, 1, 0, 0)
             emomPlan = null
             exercises = emptyList()
+            sequenceOrder = emptyList()
         } else if (mode == IntervalMode.EMOM) {
             exercises = EmomMath.members(lead, group.advancedTasks).ifEmpty { listOf(lead) }
             emomPlan = EmomMath.plan(lead, exercises.size, group.totalRounds)
             plan = emomPlan.intervalPlan
+            sequenceOrder = emptyList()
         } else {
             plan = IntervalMath.plan(lead, rowTotalRounds = group.totalRounds, mode = mode)
             emomPlan = null
-            exercises = listOf(lead) + group.advancedTasks
+            // Movement members only, in block order — the list SessionProgress.requiredIterations
+            // and WorkoutProgressUnits count occurrences over.
+            val all = listOf(lead) + group.advancedTasks
+            exercises = all.filter { it.isMovement }.ifEmpty { all }
+            sequenceOrder = if (plan.mode == IntervalMode.TABATA || plan.mode == IntervalMode.HIIT)
+                IntervalSequencer.order(exercises.size, plan.roundsPerSet, lead.intervalSequence)
+            else emptyList()
         }
     }
 
@@ -178,13 +193,45 @@ class IntervalRunner(
 
     // MARK: - Derived state
 
-    /** Which member of the group is on screen. Tabata / HIIT / EMOM rotate one exercise per round; AMRAP rotates on each user-marked round. */
+    /**
+     * Which member of the group is on screen. Tabata / HIIT follow [sequenceOrder] (alternate or
+     * one exercise at a time, restarting every cycle); EMOM rotates one exercise per round; AMRAP
+     * rotates on each user-marked round.
+     */
     val currentExerciseIndex: Int
         get() {
             if (exercises.isEmpty()) return 0
             if (plan.mode == IntervalMode.AMRAP) return amrapExerciseIndex % exercises.size
-            return maxOf(0, currentRound - 1) % exercises.size
+            return memberIndex(currentRound)
         }
+
+    /** Member (0-based) playing the work interval of 1-based [round] within a cycle. Tabata / HIIT read [sequenceOrder]; EMOM rotates. */
+    fun memberIndex(round: Int): Int {
+        if (exercises.isEmpty()) return 0
+        val r = maxOf(0, round - 1)
+        if (sequenceOrder.isNotEmpty()) return sequenceOrder[r % sequenceOrder.size].coerceIn(0, exercises.size - 1)
+        return r % exercises.size
+    }
+
+    /**
+     * Work intervals fully played across the whole block (cycles included) — the Tabata / HIIT
+     * progress units earned when the block is left early. A round's work counts once its rest
+     * (or the between-cycles rest) has begun.
+     */
+    val workIntervalsPlayed: Int
+        get() {
+            val perCycle = maxOf(plan.roundsPerSet, 0)
+            return when (phase) {
+                IntervalPhase.PREPARE -> 0
+                IntervalPhase.DONE -> perCycle * maxOf(plan.sets, 1)
+                IntervalPhase.WORK -> maxOf(0, currentSet - 1) * perCycle + maxOf(0, currentRound - 1)
+                IntervalPhase.REST, IntervalPhase.BETWEEN_SETS_REST -> maxOf(0, currentSet - 1) * perCycle + maxOf(0, currentRound)
+            }
+        }
+
+    /** Work intervals each member has played so far, keyed by member task id (Tabata / HIIT; PRD §26.3). */
+    fun playedByMember(): Map<String, Int> =
+        IntervalOccurrences.playedByMember(exercises.map { it.id }, sequenceOrder, workIntervalsPlayed)
 
     val currentExercise: WorkoutTask? get() = exercises.getOrNull(currentExerciseIndex)
 
@@ -258,7 +305,9 @@ class IntervalRunner(
             IntervalPhase.REST -> if (currentRound < plan.roundsPerSet) true else nextSetStartsImmediately
             IntervalPhase.WORK -> when (plan.mode) {
                 IntervalMode.TABATA, IntervalMode.HIIT ->
-                    if (currentRound < plan.roundsPerSet) plan.restSeconds == 0 else nextSetStartsImmediately
+                    if (currentRound < plan.roundsPerSet) plan.restSeconds == 0
+                    else if (IntervalMath.restsAfterFinalRound(plan.mode) && plan.restSeconds > 0) false
+                    else nextSetStartsImmediately
                 IntervalMode.EMOM -> when {
                     isEmomTimeBasedRound && phaseDuration < plan.workSeconds -> false
                     else -> currentRound < plan.roundsPerSet
@@ -294,7 +343,7 @@ class IntervalRunner(
             if (exercises.isEmpty()) return null
             val slot = nextSlot ?: return null
             if (plan.mode == IntervalMode.AMRAP) return exercises[0]
-            return exercises[maxOf(0, slot.second - 1) % exercises.size]
+            return exercises[memberIndex(slot.second)]
         }
 
     // MARK: - Control
@@ -564,6 +613,9 @@ class IntervalRunner(
                 IntervalMode.TABATA, IntervalMode.HIIT -> {
                     if (currentRound < plan.roundsPerSet) {
                         if (plan.restSeconds > 0) enterRest(anchor) else { currentRound += 1; enterWork(anchor) }
+                    } else if (IntervalMath.restsAfterFinalRound(plan.mode) && plan.restSeconds > 0) {
+                        // Tabata: the cycle ends with its rest R before the between-cycle rest B (PRD §6).
+                        enterRest(anchor)
                     } else finishSetOrAdvance(anchor)
                 }
                 IntervalMode.EMOM -> {

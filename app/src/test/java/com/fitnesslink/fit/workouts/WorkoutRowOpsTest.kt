@@ -99,7 +99,8 @@ class WorkoutRowOpsTest {
         assertEquals(1275, metrics!!.totalSeconds)
         assertEquals("21:15", metrics.totalText)
         assertEquals(1275, IntervalMath.blockSeconds(IntervalMath.plan(lead, rowTotalRounds = 6, mode = IntervalMode.HIIT)))
-        assertEquals("Tabata · 3:50", WorkoutStructure.intervalSummary(
+        // Master Workout PRD §6: Tabata keeps the final rest of the cycle → 8 × (20 + 10) = 4:00.
+        assertEquals("4-minute Tabata", WorkoutStructure.intervalSummary(
             movement("t").copy(isInterval = true, intervalMode = IntervalMode.TABATA), rowTotalRounds = 0, mode = IntervalMode.TABATA
         ))
     }

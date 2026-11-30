@@ -3,6 +3,7 @@ package com.fitnesslink.fit.session
 import com.fitnesslink.fit.model.DistanceUnit
 import com.fitnesslink.fit.model.DistanceValue
 import com.fitnesslink.fit.model.EmomMath
+import com.fitnesslink.fit.model.IntervalMath
 import com.fitnesslink.fit.model.IntervalMode
 import com.fitnesslink.fit.model.TaskSetConfig
 import com.fitnesslink.fit.model.WorkoutTask
@@ -331,10 +332,29 @@ class SessionProgress private constructor(
      * interval block as resumable from its lead whenever any member round is still upcoming. Null
      * when nothing is upcoming.
      */
-    fun firstUpcomingCursor(tasks: List<WorkoutTask>, required: Map<String, Int>): SessionTransitionEngine.Cursor? {
+    fun firstUpcomingCursor(tasks: List<WorkoutTask>, required: Map<String, Int>): SessionTransitionEngine.Cursor? =
+        firstUpcomingCursor(tasks, required, tasks.indices)
+
+    /**
+     * Master Workout PRD §32.3 — where a mode switch resumes: inside the block of [focusTaskId]
+     * (the exercise the user was last on) when it still has an upcoming entry — its first upcoming
+     * set / round, which is the block's start when nothing in it was confirmed — else the first
+     * upcoming entry of the workout ([firstUpcomingCursor]).
+     */
+    fun resumeCursor(tasks: List<WorkoutTask>, required: Map<String, Int>, focusTaskId: String?): SessionTransitionEngine.Cursor? {
+        val index = focusTaskId?.let { id -> tasks.indexOfFirst { it.id == id } } ?: -1
+        if (index >= 0) {
+            val range = SessionTransitionEngine(tasks).groupRange(index) ?: index..index
+            firstUpcomingCursor(tasks, required, range)?.let { return it }
+        }
+        return firstUpcomingCursor(tasks, required)
+    }
+
+    private fun firstUpcomingCursor(tasks: List<WorkoutTask>, required: Map<String, Int>, within: IntRange): SessionTransitionEngine.Cursor? {
         val engine = SessionTransitionEngine(tasks)
-        var i = 0
-        while (i < tasks.size) {
+        var i = maxOf(0, within.first)
+        val end = minOf(tasks.size - 1, within.last)
+        while (i <= end) {
             val range = engine.groupRange(i)
             if (range != null) {
                 val lead = tasks[range.first]
@@ -446,8 +466,19 @@ class SessionProgress private constructor(
                 if (task.groupId.isNotEmpty() && groupRounds[task.groupId] == null) {
                     groupRounds[task.groupId] = maxOf(task.rounds ?: task.totalRounds, 1)
                 }
-                if (task.groupId.isNotEmpty() && seenGroups.add(task.groupId) && task.isInterval && task.intervalMode == IntervalMode.EMOM) {
-                    emom.putAll(EmomMath.requiredIterations(tasks.filter { it.groupId == task.groupId }))
+                if (task.groupId.isEmpty() || !seenGroups.add(task.groupId) || !task.isInterval) continue
+                when (task.intervalMode) {
+                    IntervalMode.EMOM -> emom.putAll(EmomMath.requiredIterations(tasks.filter { it.groupId == task.groupId }))
+                    IntervalMode.TABATA, IntervalMode.HIIT -> {
+                        // Master Workout PRD §15 / §26.3: `rounds` is the TOTAL work intervals per cycle (N),
+                        // shared by the members per the sequence; each member owns its occurrences over every
+                        // cycle (distribution × C), so the block totals N × C entries — one unit per work interval.
+                        val members = tasks.filter { it.groupId == task.groupId && it.isMovement }
+                        val plan = IntervalMath.plan(task, rowTotalRounds = task.totalRounds, mode = task.intervalMode)
+                        val occ = IntervalOccurrences.occurrences(members.size, plan.roundsPerSet, plan.sets)
+                        members.forEachIndexed { k, m -> emom[m.id] = maxOf(occ.getOrElse(k) { 0 }, 1) }
+                    }
+                    else -> Unit
                 }
             }
             val out = LinkedHashMap<String, Int>()

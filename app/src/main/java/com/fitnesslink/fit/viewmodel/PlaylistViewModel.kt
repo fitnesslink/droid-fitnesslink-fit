@@ -25,7 +25,10 @@ import com.fitnesslink.fit.session.SessionMode
 import com.fitnesslink.fit.session.SessionRecorder
 import com.fitnesslink.fit.session.SessionWorkoutRefresh
 import com.fitnesslink.fit.session.SetState
+import com.fitnesslink.fit.session.UnconfirmedEntriesCopy
 import com.fitnesslink.fit.session.UnconfirmedSetItem
+import com.fitnesslink.fit.session.PlaylistGuidance
+import com.fitnesslink.fit.session.WorkoutProgressUnits
 import com.fitnesslink.fit.session.WorkoutSummaryStats
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
@@ -72,6 +75,10 @@ class PlaylistViewModel : ViewModel() {
     val actualSetLogs: Map<String, Map<Int, TaskSetConfig>> get() = session.actualSetLogs
     val completedTaskIds: Set<String> get() = session.completedTaskIds
     val completionPercent: Int get() = session.completionPercent
+    /** Workout progress units (Master Workout PRD §26). */
+    val progressTally: WorkoutProgressUnits.Tally get() = session.progressTally
+    /** Finish Workout is available once one activity is completed (PRD §29.2 FIN-01) — elapsed time alone doesn't count. */
+    val canFinish: Boolean get() = PlaylistGuidance.canFinish(progressTally)
     val incompleteExerciseCount: Int get() = session.unresolvedTaskIds.size
     val canFinishWithoutConfirmation: Boolean get() = incompleteExerciseCount == 0
     val finishConfirmationMessage: String get() = SessionFinishRule.message(incompleteExerciseCount)
@@ -95,7 +102,46 @@ class PlaylistViewModel : ViewModel() {
     fun exerciseState(taskId: String): ExerciseState = session.exerciseState(taskId)
     fun isSetLogged(taskId: String, setNumber: Int): Boolean = session.isSetLogged(taskId, setNumber)
     fun isCompleted(taskId: String): Boolean = session.isCompleted(taskId)
-    fun toggleCompleted(taskId: String) { session.toggleCompleted(taskId) }
+    fun toggleCompleted(taskId: String) { noteFocus(taskId); session.toggleCompleted(taskId) }
+
+    // MARK: - Current Exercise / Up Next (PRD §27)
+
+    /** Movement ids in display order (phases → rows → lead + members). */
+    val exerciseOrder: List<String> get() = workout.allTasks.filter { it.isMovement }.map { it.id }
+
+    val badges: PlaylistGuidance.Badges
+        get() = PlaylistGuidance.badges(exerciseOrder, isComplete = { session.isCompleted(it) }, focus = session.focusTaskId)
+
+    /** The user picked this exercise (opened its logging or ticked it). */
+    fun noteFocus(taskId: String) { session.focusTaskId = taskId; tick += 1 }
+
+    /**
+     * Which exercise carries the "↑ Tap here to log metrics" helper: the current exercise, else the
+     * recommended one, while it has nothing logged yet (PRD §28.8).
+     */
+    fun showsLoggingHelper(taskId: String): Boolean {
+        val b = badges
+        val target = b.currentTaskId ?: b.upNextTaskId ?: return false
+        if (target != taskId) return false
+        return actualSetLogs[taskId].isNullOrEmpty()
+    }
+
+    // MARK: - Replace / remove protection (PRD §25.6)
+
+    fun activity(taskId: String): PlaylistGuidance.ExerciseActivity = session.activity(taskId)
+    fun discardUnperformedEntries(taskId: String) = session.discardUnperformedEntries(taskId)
+
+    /** Last task of the block a grouped task belongs to — the anchor for "Add Exercise After Block". */
+    fun blockAnchorTaskId(taskId: String): String {
+        val all = workout.allTasks
+        val task = all.firstOrNull { it.id == taskId } ?: return taskId
+        if (task.groupId.isEmpty()) return taskId
+        return all.lastOrNull { it.groupId == task.groupId }?.id ?: taskId
+    }
+
+    /** "You Have Unconfirmed Sets / Rounds / Entries" (PRD §29.3). */
+    val unconfirmedKind: UnconfirmedEntriesCopy.Kind
+        get() = UnconfirmedEntriesCopy.kind(unconfirmedSetItems.map { it.task.groupId })
 
     // MARK: - Load
 
@@ -194,15 +240,8 @@ class PlaylistViewModel : ViewModel() {
 
     // MARK: - Logging
 
-    fun openLogSheet(taskId: String, setNumber: Int? = null) { logTargetSetNumber = setNumber; logTargetTaskId = taskId }
+    fun openLogSheet(taskId: String, setNumber: Int? = null) { noteFocus(taskId); logTargetSetNumber = setNumber; logTargetTaskId = taskId }
     fun closeLogSheet() { logTargetTaskId = null; logTargetSetNumber = null }
-
-    /** One hint per screen: under the first exercise, while nothing in this session has been logged yet (FTNSSLNK-444). */
-    fun showsLoggingHint(taskId: String): Boolean {
-        if (!actualSetLogs.values.all { it.isEmpty() }) return false
-        val first = movementTasks.firstOrNull { setStates(it.id).isNotEmpty() } ?: return false
-        return first.id == taskId
-    }
 
     /** `Set 2 · 135 lb × 10` — the most recent set logged for a task. */
     fun latestLoggedSetLine(taskId: String, unit: String): String? {
@@ -230,12 +269,16 @@ class PlaylistViewModel : ViewModel() {
 
     /** Finish Workout: unconfirmed sets first (§11.3), then the open-exercises confirmation (FTNSSLNK-403). */
     fun requestFinish() {
+        if (!canFinish) return
         if (unconfirmedSetItems.isNotEmpty()) { showUnconfirmedSets = true; return }
         if (canFinishWithoutConfirmation) complete() else showFinishConfirmation = true
     }
 
     /** "Finish Without Completing": finish now; entered values stay as incomplete sets and count toward nothing. */
     fun finishWithoutCompleting() { showUnconfirmedSets = false; finishAnyway() }
+
+    /** FIN-05: confirm one entry inside the end-of-workout sheet. */
+    fun confirmUnconfirmed(item: UnconfirmedSetItem) = session.toggleSetCompletion(item.task, item.setNumber)
 
     /** "Review Sets": open the logging screen on the first affected set. */
     fun reviewUnconfirmedSet(item: UnconfirmedSetItem) { showUnconfirmedSets = false; openLogSheet(item.task.id, item.setNumber) }

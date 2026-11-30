@@ -58,6 +58,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import com.fitnesslink.fit.workouts.programming.PhaseCatalog
+import com.fitnesslink.fit.session.PlaylistGuidance
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -221,7 +224,9 @@ fun QuickStartCanvasScreen(
         Box(Modifier.fillMaxWidth().background(FLTheme.colors.background).padding(horizontal = 20.dp, vertical = 8.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
-                modifier = Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(14.dp)).background(PurpleTheme).clickable { viewModel.requestFinish() }
+                // PRD §23.10: unavailable until a valid completed activity — same color, dimmed.
+                modifier = Modifier.fillMaxWidth().height(52.dp).alpha(if (viewModel.canFinish) 1f else 0.45f).clip(RoundedCornerShape(14.dp)).background(PurpleTheme)
+                    .clickable(enabled = viewModel.canFinish) { viewModel.requestFinish() }
             ) {
                 Icon(Icons.Filled.Flag, contentDescription = null, tint = FLTheme.colors.onBrand, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
@@ -271,7 +276,9 @@ fun QuickStartCanvasScreen(
             items = viewModel.unconfirmedSetItems,
             onReview = { item -> viewModel.showUnconfirmedSets = false; logTarget = LogTarget(item.task, item.setNumber) },
             onFinish = { viewModel.finishWithoutCompleting() },
-            onDismiss = { viewModel.showUnconfirmedSets = false }
+            onDismiss = { viewModel.showUnconfirmedSets = false },
+            onConfirm = { viewModel.confirmUnconfirmed(it) },
+            onAllConfirmed = { viewModel.continueFinishAfterConfirming() }
         )
     }
 
@@ -350,7 +357,7 @@ private fun TimerCard(viewModel: QuickStartViewModel) {
             Text(viewModel.timerText, fontSize = 40.sp, fontWeight = FontWeight.Bold, color = FLTheme.colors.textPrimary, maxLines = 1)
         }
         RoundControl(if (viewModel.isPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause, if (viewModel.isPaused) "Resume timer" else "Pause timer") { viewModel.togglePause() }
-        RoundControl(Icons.Filled.Stop, "Finish workout") { viewModel.requestFinish() }
+        if (viewModel.canFinish) RoundControl(Icons.Filled.Stop, "Finish workout") { viewModel.requestFinish() }
     }
 }
 
@@ -391,7 +398,10 @@ private fun QuickStartPhaseCard(
     onLogSet: (WorkoutTask, Int) -> Unit, onRemoveTask: (WorkoutTask) -> Unit, onRemoveGroup: (String) -> Unit,
     onOpenMovement: (String) -> Unit
 ) {
-    val (icon, color) = QuickStartPhaseOption.style(phase.name)
+    // Shared phase icon / tint (Master Workout PRD §4): same mapping as the Builder, Workout Information and Playlist.
+    val phaseKey = PhaseCatalog.iconKey(phase.name)
+    val icon = phaseKey.icon
+    val color = phaseKey.tint
     val exerciseCount = phase.allTasks.count { it.isMovement }
     val phaseCount = viewModel.workout.phases.size
     val otherPhases = viewModel.workout.phases.mapIndexedNotNull { i, p -> if (i == index) null else i to p.name }
@@ -514,7 +524,7 @@ private fun QuickStartExerciseRow(
 ) {
     val loggedCount = states.count { it == SetState.COMPLETED }
     val subtitle = when {
-        lastSet == null || loggedCount == 0 -> "Tap + to log your first ${unit.lowercase()}"
+        lastSet == null || loggedCount == 0 -> null
         loggedCount == 1 -> "1 ${unit.lowercase()} · ${QuickStartPlan.setLine(lastSet)}"
         else -> "$loggedCount ${unit.lowercase()}s · last ${QuickStartPlan.setLine(lastSet)}"
     }
@@ -525,10 +535,12 @@ private fun QuickStartExerciseRow(
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(task.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = FLTheme.colors.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(subtitle, fontSize = 12.sp, color = FLTheme.colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                subtitle?.let { Text(it, fontSize = 12.sp, color = FLTheme.colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)) }
                 note?.rpe?.let { Text("RPE $it", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = PurpleTheme, modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(PurpleTheme.copy(alpha = 0.12f)).padding(horizontal = 5.dp, vertical = 1.dp)) }
             }
             PlaylistSetStatusRow(states = states, exerciseState = if (loggedCount > 0) ExerciseState.IN_PROGRESS else ExerciseState.UPCOMING, unit = unit, onTapSet = onTapSet)
+            // Standard logging helper, same as Playlist Mode (Master Workout PRD §23.6, §28.8), until the first entry.
+            if (loggedCount == 0) Text(PlaylistGuidance.LOGGING_HELPER, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FLPrimary, modifier = Modifier.padding(top = 6.dp))
         }
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             task.movementId?.let { id -> Icon(Icons.Filled.Info, contentDescription = "About ${task.name}", tint = FLPrimary, modifier = Modifier.size(28.dp).clickable { onOpenMovement(id) }.padding(4.dp)) }

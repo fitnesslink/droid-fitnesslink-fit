@@ -243,7 +243,7 @@ data class WorkoutSummaryStats(
             distance: DistanceValue? = null
         ): WorkoutSummaryStats {
             val rows = SessionHistoryRows.build(tasks, actualSetLogs, progress, requiredIterations)
-            return build(tasks, rows, requiredIterations, durationSeconds, progress.completionPercent(requiredIterations), distance)
+            return build(tasks, rows, requiredIterations, durationSeconds, WorkoutProgressUnits.tally(tasks, progress, requiredIterations).percent, distance)
         }
 
         /** The row-level rule, shared with `SessionRecorder` so the stored session totals are the summary's numbers. */
@@ -352,6 +352,17 @@ object WorkoutSummaryLayout {
 
     const val congratulations = "🎉 Congratulations!"
     const val headline = "WORKOUT COMPLETE ✓"
+    /** Master Workout PRD §30.3: a partial workout is "finished", never "complete". */
+    const val partialHeadline = "WORKOUT FINISHED"
+
+    /** The headline for this session: complete only when every programmed activity was done (or completion is unknown). */
+    fun headline(stats: WorkoutSummaryStats): String {
+        val p = stats.completionPercent
+        if (p != null && p < 100) return partialHeadline
+        val missed = stats.missed
+        if (missed != null && missed.isNotEmpty()) return partialHeadline
+        return headline
+    }
     const val primaryAction = "Done"
     const val secondaryAction = "Share"
 

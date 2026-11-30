@@ -66,16 +66,9 @@ import kotlinx.coroutines.launch
  */
 data class QuickStartPhaseOption(val name: String, val subtitle: String, val icon: ImageVector, val color: Color) {
     companion object {
-        val standard: List<QuickStartPhaseOption> = listOf(
-            QuickStartPhaseOption("Warm-Up", "Mobility, activation, light movement", Icons.Filled.LocalFireDepartment, OrangeTheme),
-            QuickStartPhaseOption("Strength", "Main strength or resistance training", Icons.Filled.FitnessCenter, PurpleTheme),
-            QuickStartPhaseOption("Exercises", "General exercises / main work", Icons.Filled.DirectionsRun, BlueTheme),
-            QuickStartPhaseOption("Core", "Core and midline training", Icons.Filled.SelfImprovement, FLPrimary),
-            QuickStartPhaseOption("Conditioning", "Cardio, intervals, circuits", Icons.Filled.Timer, OrangeTheme),
-            QuickStartPhaseOption("Cool Down", "Stretching, breathing, recovery", Icons.Filled.Air, PurpleTheme),
-            QuickStartPhaseOption("Mobility", "Mobility and flexibility work", Icons.Filled.AccessTime, BlueTheme),
-            QuickStartPhaseOption("Recovery", "Restorative movement, rehab", Icons.Filled.Favorite, FLPrimary)
-        )
+        /** The shared standard phases (Master Workout PRD §4 / §23.4): same names, descriptions and glyphs as the Builder. */
+        val standard: List<QuickStartPhaseOption> =
+            com.fitnesslink.fit.workouts.programming.PhaseCatalog.standard.map { QuickStartPhaseOption(it.name, it.description, it.icon, it.tint) }
 
         /** "Warm-Up", "Warmup" and "warm up" name the same phase. */
         fun normalized(name: String): String = QuickStartSuggestions.normalizedPhaseName(name)
@@ -89,7 +82,7 @@ data class QuickStartPhaseOption(val name: String, val subtitle: String, val ico
 
         /** Glyph + colour for a phase header by name; custom phases get the generic stack glyph. */
         fun style(name: String): Pair<ImageVector, Color> =
-            standard.firstOrNull { normalized(it.name) == normalized(name) }?.let { it.icon to it.color } ?: (Icons.Filled.Layers to FLPrimary)
+            com.fitnesslink.fit.workouts.programming.PhaseCatalog.iconKey(name).let { it.icon to it.tint }
     }
 }
 

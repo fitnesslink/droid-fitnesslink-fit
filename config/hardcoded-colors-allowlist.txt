@@ -31,4 +31,3 @@ com/fitnesslink/fit/ui/videos/MyVideosScreen.kt
 com/fitnesslink/fit/ui/workout/CreateExerciseSheet.kt
 com/fitnesslink/fit/ui/workout/MovementPreviewSheet.kt
 com/fitnesslink/fit/ui/workout/WorkoutDetailScreen.kt
-com/fitnesslink/fit/ui/workout/WorkoutEditorScreen.kt

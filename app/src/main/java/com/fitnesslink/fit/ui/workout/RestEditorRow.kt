@@ -1,5 +1,14 @@
 package com.fitnesslink.fit.ui.workout
 
+import androidx.compose.foundation.border
+import androidx.compose.material.icons.filled.DragIndicator
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import com.fitnesslink.fit.ui.workout.builder.RestProgrammingSheet
+import com.fitnesslink.fit.viewmodel.requestMoveToPhase
+import com.fitnesslink.fit.workouts.programming.ProgrammingSummary
 import com.fitnesslink.fit.ui.theme.FLTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -47,47 +56,68 @@ import com.fitnesslink.fit.viewmodel.WorkoutEditorViewModel
 import com.fitnesslink.fit.workouts.WorkoutRowOps
 
 /**
- * Rest row in the editor (iOS `RestEditorRow`): Passive / Active Recovery
- * toggle, tap-to-edit duration, remove, and the recovery-movement picker
- * row when active.
+ * Standalone rest card (Master Workout PRD §18, contract §7): "Rest Between
+ * Exercises · 1 min"; tap opens the shared rest sheet. ⋯: Move to Phase,
+ * Active Recovery / Passive Rest (retained feature), Remove Rest. With active
+ * recovery the recovery-exercise picker row shows under the card.
  */
 @Composable
-fun RestEditorRow(task: WorkoutTask, phaseIndex: Int, viewModel: WorkoutEditorViewModel) {
-    var showTimePicker by remember(task.id) { mutableStateOf(false) }
+fun RestEditorRow(task: WorkoutTask, phaseIndex: Int, viewModel: WorkoutEditorViewModel, modifier: Modifier = Modifier, dragHandleModifier: Modifier = Modifier) {
+    var showEditor by remember(task.id) { mutableStateOf(false) }
+    var showMenu by remember(task.id) { mutableStateOf(false) }
+    val seconds = task.restSeconds
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(FLTheme.colors.background)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(FLTheme.colors.surface)
+            .border(1.dp, FLTheme.colors.border, RoundedCornerShape(12.dp))
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(modifier = Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(FLTheme.colors.surface)) {
-                SegmentPill("Passive Rest", task.restType == RestType.PASSIVE, Modifier.weight(1f)) {
-                    viewModel.updateRestType(task.id, RestType.PASSIVE)
-                }
-                SegmentPill("Active Recovery", task.restType == RestType.ACTIVE_RECOVERY, Modifier.weight(1f)) {
-                    viewModel.updateRestType(task.id, RestType.ACTIVE_RECOVERY)
-                    if (task.restMovementId == null) viewModel.restMovementPickerTaskId = task.id
+        Row(
+            modifier = Modifier.fillMaxWidth().clickable { showEditor = true }.padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(Icons.Filled.DragIndicator, contentDescription = "Reorder", tint = FLTheme.colors.textTertiary, modifier = dragHandleModifier.size(20.dp))
+            Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).background(FLPrimary.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Timer, contentDescription = null, tint = FLPrimary, modifier = Modifier.size(20.dp))
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(ProgrammingSummary.RestContext.BETWEEN_EXERCISES.title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = FLTheme.colors.textPrimary)
+                val sub = ProgrammingSummary.duration(seconds) + if (task.restType == RestType.ACTIVE_RECOVERY) " · Active Recovery" else ""
+                Text(sub, fontSize = 12.sp, color = FLTheme.colors.textSecondary)
+            }
+            Text(ProgrammingSummary.clock(seconds), fontSize = 15.sp, fontWeight = FontWeight.Bold, color = FLPrimary)
+            Box {
+                Icon(
+                    Icons.Filled.MoreHoriz, contentDescription = "Rest actions", tint = FLTheme.colors.textTertiary,
+                    modifier = Modifier.size(28.dp).clip(RoundedCornerShape(14.dp)).clickable { showMenu = true }.padding(3.dp)
+                )
+                DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                    if (viewModel.workout.phases.size > 1) {
+                        DropdownMenuItem(text = { Text("Move to Phase") }, onClick = { showMenu = false; viewModel.requestMoveToPhase(task.id, phaseIndex) })
+                    }
+                    if (task.restType == RestType.ACTIVE_RECOVERY) {
+                        DropdownMenuItem(text = { Text("Use Passive Rest") }, onClick = { showMenu = false; viewModel.updateRestType(task.id, RestType.PASSIVE) })
+                    } else {
+                        DropdownMenuItem(text = { Text("Use Active Recovery") }, onClick = {
+                            showMenu = false
+                            viewModel.updateRestType(task.id, RestType.ACTIVE_RECOVERY)
+                            if (task.restMovementId == null) viewModel.restMovementPickerTaskId = task.id
+                        })
+                    }
+                    DropdownMenuItem(text = { Text("Remove Rest", color = FLTheme.colors.danger) }, onClick = { showMenu = false; viewModel.removeRest(task.id, phaseIndex) })
                 }
             }
-            Text(
-                text = task.rest.ifEmpty { "1:00" }, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = FLPrimary,
-                modifier = Modifier.clickable { showTimePicker = true }
-            )
-            Icon(
-                Icons.Filled.Cancel, contentDescription = "Remove rest", tint = FLTheme.colors.textTertiary,
-                modifier = Modifier.size(18.dp).clickable { viewModel.removeRest(task.id, phaseIndex) }
-            )
         }
         if (task.restType == RestType.ACTIVE_RECOVERY) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(start = 10.dp, end = 10.dp, bottom = 10.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(FLTheme.colors.surface)
+                    .background(FLTheme.colors.background)
                     .clickable { viewModel.restMovementPickerTaskId = task.id }
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -95,7 +125,7 @@ fun RestEditorRow(task: WorkoutTask, phaseIndex: Int, viewModel: WorkoutEditorVi
             ) {
                 RecoveryThumbnail(task.restMovementThumbnailId, 32)
                 Text(
-                    text = task.restMovementName ?: "Choose Recovery Movement",
+                    text = task.restMovementName ?: "Choose Recovery Exercise",
                     fontSize = 14.sp, fontWeight = FontWeight.Medium,
                     color = if (task.restMovementName == null) FLTheme.colors.textSecondary else FLTheme.colors.textPrimary,
                     modifier = Modifier.weight(1f)
@@ -105,13 +135,13 @@ fun RestEditorRow(task: WorkoutTask, phaseIndex: Int, viewModel: WorkoutEditorVi
         }
     }
 
-    if (showTimePicker) {
-        RestDurationPickerSheet(
-            initialSeconds = if (task.restSeconds > 0) task.restSeconds else 60,
-            title = "Rest Duration",
-            confirmLabel = "Save",
-            onConfirm = { viewModel.updateRest(task.id, it); showTimePicker = false },
-            onCancel = { showTimePicker = false }
+    if (showEditor) {
+        RestProgrammingSheet(
+            initialSeconds = seconds,
+            title = ProgrammingSummary.RestContext.BETWEEN_EXERCISES.title,
+            confirmLabel = "Done",
+            onConfirm = { viewModel.updateRest(task.id, it); showEditor = false },
+            onDismiss = { showEditor = false }
         )
     }
 }

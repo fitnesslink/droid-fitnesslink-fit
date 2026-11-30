@@ -294,7 +294,7 @@ class InteractiveSessionViewModel : ViewModel() {
                 }
                 if (next != null && slot != null) {
                     val detail = if (runner.intervalMode != IntervalMode.AMRAP) {
-                        if (runner.setsTotal > 1) "Set ${slot.first} · Round ${slot.second} of ${runner.roundsTotal}" else "Round ${slot.second} of ${runner.roundsTotal}"
+                        if (runner.setsTotal > 1) "Cycle ${slot.first} · Round ${slot.second} of ${runner.roundsTotal}" else "Round ${slot.second} of ${runner.roundsTotal}"
                     } else if (runner.setsTotal > 1) "Set ${slot.first} of ${runner.setsTotal}" else null
                     val seconds = if (runner.intervalMode == IntervalMode.AMRAP) runner.plan.windowSeconds else runner.plan.workSeconds
                     return descriptor(next, UpNextDescriptor.Kind.Interval("Work", seconds), detail = detail, startsIn = null)
@@ -487,7 +487,9 @@ class InteractiveSessionViewModel : ViewModel() {
             restoreSavedRoundAndRender()
             return
         }
-        val c = progress.firstUpcomingCursor(workoutTasks, session.requiredIterations)
+        // Master Workout PRD §32.3: resume in the block the user was on (its first upcoming entry —
+        // the block start when nothing in it was confirmed), else the first upcoming entry.
+        val c = progress.resumeCursor(workoutTasks, session.requiredIterations, session.focusTaskId)
         if (c != null) {
             position = c.position
             restoreSavedRoundAndRender(c.set, c.round)
@@ -684,12 +686,13 @@ class InteractiveSessionViewModel : ViewModel() {
         session.completeSet(workoutTask.id, currentIteration, if (setTimerElapsedSeconds > 0) setTimerElapsedSeconds else null)
     }
 
-    private fun recordIntervalBlockOutcome(range: IntRange, roundsDone: Int?) {
+    private fun recordIntervalBlockOutcome(range: IntRange, roundsDone: Int?, playedByMember: Map<String, Int>? = null) {
         for (i in range) {
             if (!workoutTasks[i].isMovement) continue
             val id = workoutTasks[i].id
             if (roundsDone == null) { session.markExerciseCompleted(id); continue }
-            val done = minOf(session.required(id), roundsDone)
+            // Tabata / HIIT: each member earns only the work intervals it actually played (sequence order, PRD §26.3).
+            val done = minOf(session.required(id), playedByMember?.get(id) ?: roundsDone)
             for (r in 1..done) session.completeSet(id, r)
             session.skipRemainingSets(id, done + 1)
         }
@@ -949,6 +952,12 @@ class InteractiveSessionViewModel : ViewModel() {
 
     /** "Finish Without Completing": finish with the sets left incomplete. */
     fun finishWithoutCompleting() { showUnconfirmedSets = false; finishAnyway() }
+
+    /** FIN-05: confirm one entry inside the end-of-workout sheet. */
+    fun confirmUnconfirmed(item: UnconfirmedSetItem) = session.toggleSetCompletion(item.task, item.setNumber)
+
+    /** Every listed entry was confirmed inline — carry on with the finish (FIN-10). */
+    fun continueFinishAfterConfirming() { showUnconfirmedSets = false; requestWorkoutComplete() }
 
     /** "Review Sets": open the logging screen on the first affected set. The cursor stays put; the user finishes again when ready. */
     fun reviewUnconfirmedSets() {
@@ -1241,10 +1250,13 @@ class InteractiveSessionViewModel : ViewModel() {
         }
         // EMOM (§7.2): every round's outcome lands on its member's cycle iteration.
         val emomWrites = runner?.emomPlan?.let { plan -> EmomOutcomeWriter.writes(plan, runner.memberTasks.map { it.id }, runner.emomOutcomes) }
+        val playedByMember: Map<String, Int>? = runner?.takeIf {
+            it.phase != IntervalPhase.DONE && (it.intervalMode == IntervalMode.TABATA || it.intervalMode == IntervalMode.HIIT)
+        }?.playedByMember()
         cancelRunner()
         val range = currentGroupRange() ?: return
         val finishedLead = workoutTasks[range.first]
-        if (emomWrites != null) session.recordEmomOutcomes(emomWrites) else recordIntervalBlockOutcome(range, roundsDone)
+        if (emomWrites != null) session.recordEmomOutcomes(emomWrites) else recordIntervalBlockOutcome(range, roundsDone, playedByMember)
         currentRound = 1
         var transition = engine.afterItem(range.last)
         val recoveryRest = finishedLead.roundRestSeconds

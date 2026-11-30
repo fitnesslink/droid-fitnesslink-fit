@@ -53,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -80,6 +81,7 @@ import com.fitnesslink.fit.model.WorkoutTask
 import com.fitnesslink.fit.session.ExerciseHistorySession
 import com.fitnesslink.fit.session.LogMetric
 import com.fitnesslink.fit.session.RPEScale
+import com.fitnesslink.fit.session.UnconfirmedEntriesCopy
 import com.fitnesslink.fit.session.UnconfirmedSetItem
 import com.fitnesslink.fit.session.UniversalSetValues
 import com.fitnesslink.fit.ui.components.FLImageView
@@ -492,7 +494,20 @@ private fun HistorySessionCard(s: ExerciseHistorySession, open: Boolean, onToggl
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun UnconfirmedSetsSheet(items: List<UnconfirmedSetItem>, onReview: (UnconfirmedSetItem) -> Unit, onFinish: () -> Unit, onDismiss: () -> Unit) {
+fun UnconfirmedSetsSheet(
+    items: List<UnconfirmedSetItem>,
+    onReview: (UnconfirmedSetItem) -> Unit,
+    onFinish: () -> Unit,
+    onDismiss: () -> Unit,
+    /** Master Workout PRD §29.3: Sets / Rounds / Entries; derived from the items when not given. */
+    kind: UnconfirmedEntriesCopy.Kind = UnconfirmedEntriesCopy.kind(items.map { it.task.groupId }),
+    /** FIN-05: confirm one entry right here (its circle). Null hides the inline confirm. */
+    onConfirm: ((UnconfirmedSetItem) -> Unit)? = null,
+    /** Every row was confirmed inline — the caller continues the finish. */
+    onAllConfirmed: () -> Unit = onDismiss
+) {
+    var confirmedAny by remember { mutableStateOf(false) }
+    LaunchedEffect(items.isEmpty(), confirmedAny) { if (items.isEmpty() && confirmedAny) onAllConfirmed() }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val groups = remember(items) {
         val order = LinkedHashMap<String, Pair<WorkoutTask, MutableList<UnconfirmedSetItem>>>()
@@ -503,9 +518,9 @@ fun UnconfirmedSetsSheet(items: List<UnconfirmedSetItem>, onReview: (Unconfirmed
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Filled.Warning, contentDescription = null, tint = OrangeTheme, modifier = Modifier.size(20.dp))
-                Text("You Have Unconfirmed Sets", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = FLTheme.colors.textPrimary)
+                Text(UnconfirmedEntriesCopy.title(kind), fontSize = 19.sp, fontWeight = FontWeight.Bold, color = FLTheme.colors.textPrimary)
             }
-            Text(UnconfirmedSetItem.message(items.size), fontSize = 14.sp, color = FLTheme.colors.textSecondary)
+            Text(UnconfirmedEntriesCopy.MESSAGE, fontSize = 14.sp, color = FLTheme.colors.textSecondary)
             Column(Modifier.fillMaxWidth().heightIn(max = 260.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 groups.forEach { (task, rows) ->
                     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(FLTheme.colors.surface).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -515,17 +530,22 @@ fun UnconfirmedSetsSheet(items: List<UnconfirmedSetItem>, onReview: (Unconfirmed
                         }
                         rows.forEach { item ->
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(Icons.Filled.RadioButtonUnchecked, contentDescription = null, tint = FLTheme.colors.textSecondary, modifier = Modifier.size(16.dp))
                                 val unit = if (item.task.groupId.isEmpty()) "Set" else "Round"
-                                val detail = item.values?.let { UnconfirmedSetItem.line(it) }?.takeIf { it.isNotEmpty() }?.let { " – $it" } ?: ""
-                                Text("$unit ${item.setNumber}$detail", fontSize = 13.sp, color = FLTheme.colors.textPrimary)
+                                Icon(Icons.Filled.RadioButtonUnchecked, contentDescription = if (onConfirm != null) "Confirm $unit ${item.setNumber}" else null,
+                                    tint = if (onConfirm != null) FLPrimary else FLTheme.colors.textSecondary,
+                                    modifier = Modifier.size(if (onConfirm != null) 22.dp else 16.dp)
+                                        .then(if (onConfirm != null) Modifier.clickable { confirmedAny = true; onConfirm(item) } else Modifier))
+                                val detail = item.values?.let { UnconfirmedSetItem.line(it) }?.takeIf { it.isNotEmpty() }?.let { " – $it · User-entered value" } ?: ""
+                                Text("$unit ${item.setNumber}$detail", fontSize = 13.sp, color = FLTheme.colors.textPrimary, modifier = Modifier.weight(1f))
+                                if (onConfirm != null) Text("Confirm", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = FLPrimary,
+                                    modifier = Modifier.clickable { confirmedAny = true; onConfirm(item) }.padding(4.dp))
                             }
                         }
                     }
                 }
             }
-            PrimaryCapsuleButton("Review Sets") { items.firstOrNull()?.let(onReview) }
-            OutlinedCapsuleButton("Finish Without Completing", onClick = onFinish)
+            PrimaryCapsuleButton(UnconfirmedEntriesCopy.reviewLabel(kind)) { items.firstOrNull()?.let(onReview) }
+            OutlinedCapsuleButton(UnconfirmedEntriesCopy.FINISH_LABEL, onClick = onFinish)
         }
     }
 }

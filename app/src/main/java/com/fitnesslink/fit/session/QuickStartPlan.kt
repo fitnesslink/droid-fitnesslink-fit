@@ -66,17 +66,27 @@ object QuickStartPlan {
     }
 
     /**
-     * One row with its plan rewritten from the logs. Loose movements get
-     * `sets` = logged count; block members share one round count — the most
-     * rounds any member has logged.
+     * Programmed rounds of a reusable superset / circuit block (Master Workout PRD §24.3 QSR-05):
+     * the HIGHEST completed round across its members — 3 full circuit rounds plus one extra Goblet
+     * Squat → 4 programmed rounds. History is unaffected: each member keeps only the entries it
+     * actually completed (QSR-02 / -03 / -06). Uses the highest completed round NUMBER so a round
+     * completed out of order is never dropped from the plan.
      */
-    fun mirrorLogs(row: TaskRow, logs: (String) -> List<TaskSetConfig>): TaskRow {
+    fun reusableRounds(memberCompletedRounds: List<List<Int>>): Int =
+        maxOf(1, memberCompletedRounds.maxOfOrNull { it.maxOrNull() ?: 0 } ?: 1)
+
+    /**
+     * One row with its plan rewritten from the logs. Loose movements get `sets` = highest logged /
+     * completed set; block members share one round count — [reusableRounds] (QSR-05). [completed]
+     * lists the set / round numbers completed without a log (the checkbox), which count too.
+     */
+    fun mirrorLogs(row: TaskRow, completed: (String) -> List<Int> = { emptyList() }, logs: (String) -> List<TaskSetConfig>): TaskRow {
         val isGroup = row.advancedTasks.isNotEmpty() || row.isSuperset || row.isCircuit || row.isInterval
         if (isGroup) {
             val members = listOfNotNull(row.task) + row.advancedTasks
-            // Highest logged set number, not the count: with explicit set completion (Universal
-            // Logging) set 3 can be logged while set 2 is still open, and its row must survive.
-            val rounds = maxOf(1, members.maxOfOrNull { m -> logs(m.id).maxOfOrNull { it.setNumber } ?: 0 } ?: 1)
+            // Highest logged / completed set number, not the count: with explicit set completion
+            // (Universal Logging) set 3 can be logged while set 2 is still open, and its row must survive.
+            val rounds = reusableRounds(members.map { m -> logs(m.id).map { it.setNumber } + completed(m.id) })
             val lead = row.task?.let { plan(it, logs(it.id), rounds).copy(rounds = rounds, totalRounds = rounds) }
             val advanced = row.advancedTasks.map { plan(it, logs(it.id), rounds).copy(rounds = rounds, totalRounds = rounds) }
             return row.copy(task = lead, advancedTasks = advanced, totalRounds = rounds, rounds = "$rounds rounds")
@@ -84,7 +94,8 @@ object QuickStartPlan {
         val task = row.task ?: return row
         if (!task.isMovement) return row
         val logged = logs(task.id)
-        return row.copy(task = plan(task, logged, maxOf(1, logged.maxOfOrNull { it.setNumber } ?: 0)))
+        val highest = (logged.map { it.setNumber } + completed(task.id)).maxOrNull() ?: 0
+        return row.copy(task = plan(task, logged, maxOf(1, highest)))
     }
 
     /**

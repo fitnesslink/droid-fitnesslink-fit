@@ -150,7 +150,7 @@ fun IntervalMetricsLine(metrics: IntervalMetrics, modifier: Modifier = Modifier)
             IntervalMode.EMOM -> metrics.emom?.let { add(EmomMath.roundsCyclesLine(it)) }
             IntervalMode.AMRAP -> add("${IntervalMath.formatTime(plan.windowSeconds)} window")
         }
-        if (plan.sets > 1) { add("${plan.sets} sets"); add("${metrics.betweenSetsText} between sets") }
+        if (plan.sets > 1) { add("${plan.sets} cycles"); add("${metrics.betweenSetsText} between cycles") }
     }.joinToString(" · ")
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {

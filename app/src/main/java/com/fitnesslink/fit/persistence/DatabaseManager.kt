@@ -56,7 +56,7 @@ object DatabaseManager {
 
     // MARK: - Schema
 
-    private const val DB_VERSION = 13
+    private const val DB_VERSION = 14
 
     private class DatabaseHelper(context: Context) :
         SQLiteOpenHelper(context, "fitnesslink.db", null, DB_VERSION) {
@@ -77,6 +77,7 @@ object DatabaseManager {
             if (old < 11) migrateToV11(db)
             if (old < 12) migrateToV12(db)
             if (old < 13) migrateToV13(db)
+            if (old < 14) migrateToV14(db)
         }
     }
 
@@ -93,6 +94,7 @@ object DatabaseManager {
         migrateToV11(db)
         migrateToV12(db)
         migrateToV13(db)
+        migrateToV14(db)
     }
 
     private fun createAllTables(db: SQLiteDatabase) {
@@ -368,6 +370,15 @@ object DatabaseManager {
         addColumn(db, "workout_session_history", "setRpe INTEGER")
         addColumn(db, "workout_session_history", "speedMph REAL")
         addColumn(db, "workout_session_history", "incline REAL")
+    }
+
+    /**
+     * Master Workout PRD §1–2: the workout's training focus. The new task
+     * fields (targetRpe, resistance, intervalSequence, programmedMetrics,
+     * set-config targetRpe) ride inside `phasesJson` and need no column.
+     */
+    private fun migrateToV14(db: SQLiteDatabase) {
+        addColumn(db, "workouts", "trainingFocus TEXT")
     }
 
     private fun migrateToV11(db: SQLiteDatabase) {
@@ -1025,13 +1036,13 @@ object DatabaseManager {
 
     // MARK: - Workouts
 
-    private const val WORKOUT_LIST_COLUMNS = "id, name, time, trainingLevel, isFavorite, imageId, thumbnailId, contributorId, sharedByUserId, createdAt, partOfContributorProgram, sortIndex"
+    private const val WORKOUT_LIST_COLUMNS = "id, name, time, trainingLevel, isFavorite, imageId, thumbnailId, contributorId, sharedByUserId, createdAt, partOfContributorProgram, sortIndex, trainingFocus"
 
     private fun readWorkoutList(c: Cursor) = WorkoutList(
         id = c.str(0), name = c.str(1), time = c.str(2), isFavorite = c.bool(4), trainingLevel = c.str(3),
         imageId = c.strOrNull(5), thumbnailId = c.strOrNull(6), contributorId = c.strOrNull(7),
         sharedByUserId = c.strOrNull(8), createdAt = c.dateOrNull(9), partOfContributorProgram = c.boolOrNull(10),
-        sortIndex = c.intOrNull(11)
+        sortIndex = c.intOrNull(11), trainingFocus = c.str(12)
     )
 
     /** Every cached workout, in server (list-view) order; unranked rows sort last, then by name. */
@@ -1041,7 +1052,7 @@ object DatabaseManager {
 
     private const val WORKOUT_COLUMNS = "id, name, time, location, trainingLevel, description, phasesJson, imageId, thumbnailId, contributorId, " +
         "sharedByUserId, isFavorite, createdAt, trainingLevelsJson, equipmentJson, sortIndex, partOfContributorProgram, estimatedTime, " +
-        "statusId, preBuiltTemplateId, showInLibrary, libraryAddedAt"
+        "statusId, preBuiltTemplateId, showInLibrary, libraryAddedAt, trainingFocus"
 
     private fun readWorkout(c: Cursor): Workout {
         val levels = decodeStringList(c.strOrNull(13)).ifEmpty { listOfNotNull(c.strOrNull(4)) }
@@ -1058,7 +1069,8 @@ object DatabaseManager {
             partOfContributorProgram = c.boolOrNull(16),
             estimatedTime = estimated ?: Workout.secondsFromDisplayTime(c.str(2)),
             statusId = uuidOrNull(c.strOrNull(18)), preBuiltTemplateId = uuidOrNull(c.strOrNull(19)),
-            showInLibrary = if (c.isNull(20)) true else c.bool(20), libraryAddedAt = c.dateOrNull(21)
+            showInLibrary = if (c.isNull(20)) true else c.bool(20), libraryAddedAt = c.dateOrNull(21),
+            trainingFocus = c.str(22)
         ).hydrateGroupRounds()
     }
 
@@ -1108,6 +1120,7 @@ object DatabaseManager {
             putOpt("estimatedTime", w.estimatedTime ?: Workout.secondsFromDisplayTime(w.time))
             putOpt("statusId", lcOrNull(w.statusId?.toString())); putOpt("preBuiltTemplateId", lcOrNull(w.preBuiltTemplateId?.toString()))
             putBool("showInLibrary", w.showInLibrary)
+            put("trainingFocus", w.trainingFocus)
         }
         upsert("workouts", "id", if (existing != null) existingId("workouts", id) else lc(id), values)
     }
@@ -1135,6 +1148,8 @@ object DatabaseManager {
             row.createdAt?.let { put("createdAt", it.time) }
             row.partOfContributorProgram?.let { putBool("partOfContributorProgram", it) }
             sortIndex?.let { put("sortIndex", it) }
+            // List payloads from servers without the field leave the cached focus alone.
+            if (row.trainingFocus.isNotEmpty()) put("trainingFocus", row.trainingFocus)
         }
         val updated = db().update("workouts", values, "LOWER(id)=?", arrayOf(lc(row.id)))
         if (updated == 0) {
@@ -1148,6 +1163,20 @@ object DatabaseManager {
     fun setWorkoutSortOrder(orderedIds: List<String>) = transaction {
         db().execSQL("UPDATE workouts SET sortIndex=NULL")
         orderedIds.forEachIndexed { i, id -> db().execSQL("UPDATE workouts SET sortIndex=? WHERE LOWER(id)=?", arrayOf(i, lc(id))) }
+    }
+
+    /**
+     * Master Workout PRD §2: distinct training focuses on the user's OWN
+     * cached workouts (not templates, not shared in), most recently created
+     * first, case-insensitively deduped. Feeds the focus sheet's
+     * "your focuses" list alongside the saved custom focuses.
+     */
+    fun workoutTrainingFocuses(): List<String> = db().rawQuery(
+        "SELECT trainingFocus FROM workouts WHERE trainingFocus IS NOT NULL AND TRIM(trainingFocus) <> '' " +
+            "AND contributorId IS NULL AND sharedByUserId IS NULL ORDER BY COALESCE(createdAt, 0) DESC", null
+    ).use { c ->
+        val seen = HashSet<String>()
+        buildList { while (c.moveToNext()) { val f = c.str(0).trim(); if (seen.add(f.lowercase(Locale.US))) add(f) } }
     }
 
     fun setWorkoutFavorite(id: String, favorited: Boolean) {

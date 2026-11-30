@@ -168,7 +168,7 @@ fun WorkoutCompletedScreen(
 private fun Celebration(stats: WorkoutSummaryStats) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(horizontal = 24.dp)) {
         Text(WorkoutSummaryLayout.congratulations, color = Color.White.copy(alpha = 0.9f), fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-        Text(WorkoutSummaryLayout.headline, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Black, textAlign = TextAlign.Center)
+        Text(WorkoutSummaryLayout.headline(stats), color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Black, textAlign = TextAlign.Center)
         Box(Modifier.size(56.dp).clip(CircleShape).background(FLPrimary), contentAlignment = Alignment.Center) { Icon(Icons.Filled.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp)) }
         stats.completionText?.let { Text(it, color = OrangeTheme, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
     }

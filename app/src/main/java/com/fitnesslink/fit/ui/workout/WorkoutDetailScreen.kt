@@ -2,6 +2,24 @@ package com.fitnesslink.fit.ui.workout
 
 import com.fitnesslink.fit.ui.theme.FLTheme
 import androidx.compose.foundation.Image
+import com.fitnesslink.fit.workouts.programming.ProgrammingSummary
+import com.fitnesslink.fit.workouts.programming.PhaseCatalog
+import com.fitnesslink.fit.workouts.WorkoutInfoText
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.filled.TrackChanges
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.AccessibilityNew
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -198,8 +216,8 @@ fun WorkoutDetailScreen(
     if (showDeleteAlert) {
         AlertDialog(
             onDismissRequest = { showDeleteAlert = false },
-            title = { Text("Delete Workout?") },
-            text = { Text("This will permanently delete this workout.") },
+            title = { Text(WorkoutInfoText.deleteTitle(workout.name)) },
+            text = { Text("This permanently deletes the workout from your library. Your workout history is kept.") },
             confirmButton = {
                 TextButton(onClick = { showDeleteAlert = false; viewModel.deleteWorkout(workoutId); onBack() }) { Text("Delete", color = FLTheme.colors.danger) }
             },
@@ -283,94 +301,128 @@ fun WorkoutDetailScreen(
 
     // MARK: Body
 
+    val density = LocalDensity.current
+    val coverHeight = 250.dp
+    val coverPx = with(density) { coverHeight.toPx() }
+    val compactHeaderPx = with(density) { 64.dp.toPx() }
+    val statusBarPx = WindowInsets.statusBars.getTop(density)
+    // WI-10 / WI-11: phases are collapsible and all start expanded.
+    var collapsedPhases by remember(workoutId) { mutableStateOf<Set<String>>(emptySet()) }
+    val showCompactHeader by remember { derivedStateOf { scrollState.value > coverPx - compactHeaderPx } }
+
+    @Composable
+    fun headerActions(onMedia: Boolean) {
+        if (viewModel.isEditable && workout.name.isNotEmpty()) {
+            HeaderCircle(Icons.Filled.People, "Share", onMedia) { showShareSheet = true }
+            HeaderCircle(Icons.Filled.Edit, "Edit", onMedia) { onNavigateToEditor(workoutId) }
+            HeaderCircle(Icons.Filled.Delete, "Delete", onMedia) { showDeleteAlert = true }
+        } else if (workout.name.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .height(36.dp)
+                    .clip(CircleShape)
+                    .background(if (onMedia) FLTheme.colors.scrim else FLTheme.colors.surface)
+                    .clickable(enabled = !isForking && viewModel.pendingShare == null) { showCustomizeConfirm = true }
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                val tint = if (onMedia) Color.White else FLTheme.colors.textPrimary // theme-exempt: over media
+                if (isForking) CircularProgressIndicator(color = tint, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                else Icon(Icons.Filled.Edit, contentDescription = null, tint = tint, modifier = Modifier.size(14.dp))
+                Text("Customize", color = tint, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+            if (workout.sharedByUserId != null && viewModel.pendingShare == null) {
+                HeaderCircle(Icons.Filled.PersonRemove, "Remove from library", onMedia) { showRemoveAlert = true }
+            }
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize().background(FLTheme.colors.background)) {
         Column(modifier = Modifier.fillMaxSize()) {
-            Box {
-                FLImageView(ref = (workout.thumbnailId ?: workout.imageId)?.let { MediaRef.WorkoutThumbnail(it.toString()) }, height = 250.dp)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(100.dp)
-                        .background(Brush.verticalGradient(colors = listOf(FLTheme.colors.scrim, Color.Transparent)))
-                )
-                BackCircleButton(onClick = onBack, modifier = Modifier.padding(top = 12.dp, start = 20.dp))
-                Row(
-                    modifier = Modifier.align(Alignment.TopEnd).padding(top = 12.dp, end = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (viewModel.isEditable && workout.name.isNotEmpty()) {
-                        HeaderCircle(Icons.Filled.People, "Share") { showShareSheet = true }
-                        HeaderCircle(Icons.Filled.Edit, "Edit") { onNavigateToEditor(workoutId) }
-                        HeaderCircle(Icons.Filled.Delete, "Delete") { showDeleteAlert = true }
-                    } else if (workout.name.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier
-                                .height(36.dp)
-                                .clip(CircleShape)
-                                .background(FLTheme.colors.scrim)
-                                .clickable(enabled = !isForking && viewModel.pendingShare == null) { showCustomizeConfirm = true }
-                                .padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            if (isForking) CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(14.dp)) // theme-exempt: over media
-                            else Icon(Icons.Filled.Edit, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp)) // theme-exempt: over media
-                            Text("Customize", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) // theme-exempt: over media
-                        }
-                        if (workout.sharedByUserId != null && viewModel.pendingShare == null) {
-                            HeaderCircle(Icons.Filled.PersonRemove, "Remove from library") { showRemoveAlert = true }
-                        }
-                    }
-                }
-            }
-
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .verticalScroll(scrollState)
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Text(text = workout.name, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                if (workout.isSharedWithMe) SharedBadge(sharedByName = viewModel.pendingShare?.sharedByUserName)
-
-                viewModel.pendingShare?.let { share ->
-                    PendingShareBanner(
-                        share = share,
-                        kindLabel = "workout",
-                        onAccept = { scope.launch { if (!viewModel.respondToShare(workoutId, true)) shareResponseFailed = true } },
-                        onDecline = { scope.launch { if (viewModel.respondToShare(workoutId, false)) onBack() else shareResponseFailed = true } }
+                // WI-14: the cover is part of the content, so it scrolls away naturally.
+                Box {
+                    FLImageView(ref = (workout.thumbnailId ?: workout.imageId)?.let { MediaRef.WorkoutThumbnail(it.toString()) }, height = coverHeight)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(100.dp)
+                            .background(Brush.verticalGradient(colors = listOf(FLTheme.colors.scrim, Color.Transparent)))
                     )
+                    BackCircleButton(onClick = onBack, modifier = Modifier.statusBarsPadding().padding(top = 12.dp, start = 20.dp))
+                    Row(
+                        modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 12.dp, end = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) { headerActions(onMedia = true) }
                 }
 
-                val levels = workout.trainingLevels.ifEmpty { listOf(workout.trainingLevel) }.filter { it.isNotEmpty() }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    levels.forEach { TrainingLevelInfoView(level = it) }
-                    if (workout.displayTime.isNotEmpty()) TimeInfoView(time = workout.displayTime)
-                    ExercisesInfoView(count = viewModel.exerciseCount)
-                    if (workout.location.isNotEmpty()) LocationInfoView(location = workout.location)
-                }
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Text(text = workout.name, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                    if (workout.isSharedWithMe) SharedBadge(sharedByName = viewModel.pendingShare?.sharedByUserName)
 
-                if (workout.description.isNotEmpty()) {
-                    Text(text = workout.description, fontSize = 14.sp, color = FLTheme.colors.textSecondary)
-                }
+                    viewModel.pendingShare?.let { share ->
+                        PendingShareBanner(
+                            share = share,
+                            kindLabel = "workout",
+                            onAccept = { scope.launch { if (!viewModel.respondToShare(workoutId, true)) shareResponseFailed = true } },
+                            onDecline = { scope.launch { if (viewModel.respondToShare(workoutId, false)) onBack() else shareResponseFailed = true } }
+                        )
+                    }
 
-                ContentTagChipRow(title = "Equipment Needed", names = viewModel.equipmentNames)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // WI-02: "Beginner – Intermediate" with ONE training-level icon.
+                        val levels = WorkoutInfoText.levels(workout.trainingLevels, workout.trainingLevel)
+                        if (levels.isNotEmpty()) TrainingLevelInfoView(level = levels)
+                        val meta = WorkoutInfoText.metaLine(workout.displayTime, viewModel.exerciseCount, workout.location)
+                        if (meta.isNotEmpty()) Text(meta, fontSize = 14.sp, color = FLTheme.colors.textSecondary)
+                        if (workout.trainingFocus.isNotBlank()) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(Icons.Filled.TrackChanges, contentDescription = null, tint = FLPrimary, modifier = Modifier.size(14.dp))
+                                Text("Training Focus · ${workout.trainingFocus}", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = FLTheme.colors.textPrimary)
+                            }
+                        }
+                    }
 
-                WorkoutStructureView(phases = viewModel.phaseSummaries) { summary ->
-                    phaseOffsets[summary.anchorId]?.let { y -> scope.launch { scrollState.animateScrollTo(y) } }
-                }
+                    if (workout.description.isNotEmpty()) {
+                        Text(text = workout.description, fontSize = 14.sp, color = FLTheme.colors.textSecondary)
+                    }
 
-                WorkoutTasksView(
-                    phases = workout.phases,
-                    onTaskTap = { selectedTask = it },
-                    onPhasePositioned = { anchorId, y -> phaseOffsets[anchorId] = y }
-                )
+                    ContentTagChipRow(title = "Equipment Needed", names = viewModel.equipmentNames)
+                    ContentTagChipRow(title = "Muscles Worked", names = viewModel.anatomyNames, icon = Icons.Filled.AccessibilityNew)
 
-                val contributor = workout.contributor
-                if (contributor != null && !ContributorStore.isHouse(workout.contributorId?.toString())) {
-                    CoachCard(contributor)
+                    // WI-13: a Structure row expands its phase, then scrolls to it.
+                    WorkoutStructureView(phases = viewModel.phaseSummaries) { summary ->
+                        collapsedPhases = collapsedPhases - summary.anchorId
+                        scope.launch {
+                            withFrameNanos { }
+                            // Offsets are window positions, refreshed on every layout / scroll.
+                            phaseOffsets[summary.anchorId]?.let { rootY ->
+                                scrollState.animateScrollTo(maxOf(0, scrollState.value + (rootY - statusBarPx - compactHeaderPx).toInt()))
+                            }
+                        }
+                    }
+
+                    WorkoutTasksView(
+                        phases = workout.phases,
+                        onTaskTap = { selectedTask = it },
+                        onPhasePositioned = { anchorId, y -> phaseOffsets[anchorId] = y },
+                        collapsedPhaseIds = collapsedPhases,
+                        onTogglePhase = { id -> collapsedPhases = if (collapsedPhases.contains(id)) collapsedPhases - id else collapsedPhases + id }
+                    )
+
+                    val contributor = workout.contributor
+                    if (contributor != null && !ContributorStore.isHouse(workout.contributorId?.toString())) {
+                        CoachCard(contributor)
+                    }
                 }
             }
 
@@ -400,6 +452,23 @@ fun WorkoutDetailScreen(
             }
         }
 
+        // WI-15: once the cover has scrolled away, a compact header keeps the name and controls.
+        AnimatedVisibility(visible = showCompactHeader, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.TopCenter)) {
+            Column(Modifier.fillMaxWidth().background(FLTheme.colors.background)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    BackCircleButton(onClick = onBack)
+                    Text(workout.name, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = FLTheme.colors.textPrimary,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { headerActions(onMedia = false) }
+                }
+                HorizontalDivider(color = FLTheme.colors.textPrimary.copy(alpha = 0.08f))
+            }
+        }
+
         if (viewModel.isLoading && workout.name.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize().background(FLTheme.colors.background), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -422,16 +491,16 @@ private fun InfoAlert(title: String, message: String, onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun HeaderCircle(icon: androidx.compose.ui.graphics.vector.ImageVector, description: String, onClick: () -> Unit) {
+private fun HeaderCircle(icon: androidx.compose.ui.graphics.vector.ImageVector, description: String, onMedia: Boolean = true, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .size(36.dp)
             .clip(CircleShape)
-            .background(FLTheme.colors.scrim)
+            .background(if (onMedia) FLTheme.colors.scrim else FLTheme.colors.surface)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Icon(icon, contentDescription = description, tint = Color.White, modifier = Modifier.size(16.dp)) // theme-exempt: over media
+        Icon(icon, contentDescription = description, tint = if (onMedia) Color.White else FLTheme.colors.textPrimary, modifier = Modifier.size(16.dp)) // theme-exempt: over media
     }
 }
 
@@ -462,26 +531,50 @@ private fun CoachCard(contributor: ProgramContributor) {
 
 // MARK: - Task rows (iOS WorkoutTasksView / WorkoutMovementView / WorkoutRestView / AdvancedMovementsView)
 
+/**
+ * Every phase of the workout (WI-10 / WI-11): a collapsible header (PhaseCatalog icon tile, name,
+ * "N exercises", chevron — expanded unless [collapsedPhaseIds] holds its anchor id) over its rows.
+ * [onPhasePositioned] reports each phase header's window y (refreshed on layout / scroll).
+ */
 @Composable
 fun WorkoutTasksView(
     phases: List<WorkoutPhase>,
     onTaskTap: ((WorkoutTask) -> Unit)? = null,
-    onPhasePositioned: ((anchorId: String, y: Int) -> Unit)? = null
+    onPhasePositioned: ((anchorId: String, y: Int) -> Unit)? = null,
+    collapsedPhaseIds: Set<String> = emptySet(),
+    onTogglePhase: ((String) -> Unit)? = null
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         phases.forEachIndexed { index, phase ->
             val anchorId = WorkoutStructure.anchorId(phase.id.ifEmpty { "index-$index" })
+            val name = WorkoutStructure.displayName(phase, index)
+            val isCollapsed = collapsedPhaseIds.contains(anchorId)
             Column(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.onGloballyPositioned { coords ->
-                    onPhasePositioned?.invoke(anchorId, coords.positionInParent().y.toInt())
+                    onPhasePositioned?.invoke(anchorId, coords.positionInRoot().y.toInt())
                 }
             ) {
-                Text(
-                    text = WorkoutStructure.displayName(phase, index),
-                    fontSize = 16.sp, fontWeight = FontWeight.Bold, color = FLPrimary
-                )
-                phase.taskRows.forEach { row ->
+                val key = PhaseCatalog.iconKey(name)
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable(enabled = onTogglePhase != null) { onTogglePhase?.invoke(anchorId) }.padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(key.tint.copy(alpha = 0.15f)), contentAlignment = Alignment.Center) {
+                        Icon(key.icon, contentDescription = null, tint = key.tint, modifier = Modifier.size(17.dp))
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(text = name, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = FLTheme.colors.textPrimary)
+                        Text(PhaseCatalog.exerciseCountLine(WorkoutStructure.exerciseCount(phase)), fontSize = 12.sp, color = FLTheme.colors.textSecondary)
+                    }
+                    if (onTogglePhase != null) Icon(
+                        if (isCollapsed) Icons.Filled.ExpandMore else Icons.Filled.ExpandLess,
+                        contentDescription = if (isCollapsed) "Expand $name" else "Collapse $name",
+                        tint = FLTheme.colors.textSecondary, modifier = Modifier.size(24.dp)
+                    )
+                }
+                if (!isCollapsed) phase.taskRows.forEach { row ->
                     val task = row.task ?: return@forEach
                     when {
                         task.isMovement && (row.isInterval || row.advancedTasks.isNotEmpty()) -> AdvancedMovementsView(row = row, onTaskTap = onTaskTap)
@@ -494,41 +587,47 @@ fun WorkoutTasksView(
     }
 }
 
+/**
+ * One exercise (PRD §22.6): thumbnail, name, descriptive summary (`2 sets · 30 sec`), the rest
+ * line (`15 sec rest between sets`), expandable per-set details when targets differ (WI-08) and
+ * expandable Instructions (WI-09). [groupLine] replaces the summary inside a block
+ * (`12 reps per round`); [emomTarget] is an EMOM member's target.
+ */
 @Composable
-fun WorkoutMovementView(task: WorkoutTask, onClick: (() -> Unit)? = null, emomTarget: String? = null) {
-    Row(
+fun WorkoutMovementView(task: WorkoutTask, onClick: (() -> Unit)? = null, emomTarget: String? = null, groupLine: String? = null) {
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
             .background(FLTheme.colors.surface)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        FLImageView(
-            ref = (task.movementThumbnailId ?: task.movementImageId)?.let { MediaRef.MovementThumbnail(it) },
-            modifier = Modifier.size(50.dp).clip(RoundedCornerShape(8.dp))
-        )
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(text = task.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            if (emomTarget != null) {
-                Text(text = emomTarget, fontSize = 12.sp, color = FLTheme.colors.textSecondary)
-            } else if (!task.isInterval && task.displayMetric.isNotEmpty()) {
-                Text(text = task.displayMetric, fontSize = 12.sp, color = FLTheme.colors.textSecondary)
-            }
-            SetBreakdownView(task = task)
-            val cue = task.instructions
-            if (!cue.isNullOrEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.Top) {
-                    Icon(Icons.Filled.Info, contentDescription = null, tint = FLTheme.colors.textSecondary, modifier = Modifier.size(12.dp))
-                    Text(text = cue, fontSize = 12.sp, color = FLTheme.colors.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Row(
+            modifier = Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            FLImageView(
+                ref = (task.movementThumbnailId ?: task.movementImageId)?.let { MediaRef.MovementThumbnail(it) },
+                modifier = Modifier.size(50.dp).clip(RoundedCornerShape(8.dp))
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(text = task.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                val line = when {
+                    emomTarget != null -> emomTarget
+                    groupLine != null -> groupLine
+                    task.isInterval -> ""
+                    else -> ProgrammingSummary.exercise(task)
+                }
+                if (line.isNotEmpty()) Text(text = line, fontSize = 13.sp, color = FLTheme.colors.textSecondary)
+                if (groupLine == null && emomTarget == null && !task.isInterval) {
+                    ProgrammingSummary.restBetweenSets(task.restSeconds)?.let { Text(it, fontSize = 12.sp, color = FLTheme.colors.textSecondary) }
                 }
             }
         }
-        if (task.rest.isNotEmpty()) {
-            Text(text = "Rest ${task.rest}", fontSize = 11.sp, color = FLTheme.colors.textSecondary)
-        }
+        if (WorkoutInfoText.setsDiffer(task)) SetBreakdownView(task = task, collapseThreshold = 0)
+        com.fitnesslink.fit.ui.session.InstructionsDisclosure(task.instructions)
     }
 }
 
@@ -555,10 +654,10 @@ fun SetBreakdownView(task: WorkoutTask, collapseThreshold: Int = 4) {
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Icon(
-                if (isExpanded) Icons.Filled.KeyboardArrowRight else Icons.Filled.KeyboardArrowRight,
-                contentDescription = null, tint = FLTheme.colors.textSecondary, modifier = Modifier.size(12.dp)
+                if (isExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                contentDescription = null, tint = FLPrimary, modifier = Modifier.size(14.dp)
             )
-            Text(text = summary, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = FLTheme.colors.textSecondary)
+            Text(text = if (isExpanded) "Hide $unit details" else "Show $unit details · $summary", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = FLPrimary)
         }
         if (isExpanded) {
             Column(modifier = Modifier.padding(start = 14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -581,12 +680,11 @@ fun SetBreakdownView(task: WorkoutTask, collapseThreshold: Int = 4) {
 }
 
 private fun metricText(task: WorkoutTask, config: TaskSetConfig): String {
-    if (task.usesDuration) {
-        val dur = WorkoutTask.humanizeDuration(config.durationSeconds ?: 0)
-        if (config.reps <= 0) return dur
-        return if (dur.isEmpty()) "${config.reps} reps" else "$dur · ${config.reps} reps"
-    }
-    return "${config.reps} reps"
+    val parts = mutableListOf<String>()
+    if (task.usesDuration) config.durationSeconds?.takeIf { it > 0 }?.let { parts.add(ProgrammingSummary.duration(it)) }
+    if (config.reps > 0) parts.add(ProgrammingSummary.plural(config.reps, "rep"))
+    config.targetRpe?.let { parts.add("RPE $it") }
+    return parts.joinToString(ProgrammingSummary.SEPARATOR)
 }
 
 @Composable
@@ -614,11 +712,11 @@ fun WorkoutRestView(task: WorkoutTask, highlighted: Boolean = false, tint: Color
         }
         Column {
             val title = when (task.restType) {
-                RestType.PASSIVE -> "Passive Rest"
+                RestType.PASSIVE -> ProgrammingSummary.RestContext.BETWEEN_EXERCISES.title
                 RestType.ACTIVE_RECOVERY -> task.restMovementName?.takeIf { it.isNotEmpty() }?.let { "Active Recovery: $it" } ?: "Active Recovery"
             }
             Text(text = title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Text(text = task.rest, fontSize = 12.sp, color = FLTheme.colors.textSecondary)
+            Text(text = ProgrammingSummary.duration(task.restSeconds), fontSize = 12.sp, color = FLTheme.colors.textSecondary)
         }
     }
 }
@@ -651,16 +749,7 @@ fun AdvancedMovementsView(row: TaskRow, onTaskTap: ((WorkoutTask) -> Unit)? = nu
                 if (metrics != null) {
                     IntervalMetricsGrid(metrics = metrics, accent = accent)
                 } else {
-                    val rounds = row.totalRounds.coerceAtLeast(row.task?.totalRounds ?: 0)
-                    val summary = when {
-                        isInterval -> ""
-                        rounds > 0 -> "$rounds rounds"
-                        else -> ""
-                    }
-                    val restChip = row.task?.roundRestSeconds?.takeIf { (isSuperset || isCircuit) && it > 0 }
-                        ?.let { String.format(Locale.US, "%d:%02d rest", it / 60, it % 60) }
                     val badge = when {
-                        isInterval -> "INTERVAL"
                         isSuperset -> "SUPERSET"
                         isCircuit -> "CIRCUIT"
                         row.advanced.isNotEmpty() -> row.advanced.uppercase(Locale.US)
@@ -673,15 +762,26 @@ fun AdvancedMovementsView(row: TaskRow, onTaskTap: ((WorkoutTask) -> Unit)? = nu
                                 modifier = Modifier.background(accent, CircleShape).padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
-                        if (summary.isNotEmpty()) Text(summary, fontSize = 12.sp, color = FLTheme.colors.textSecondary)
-                        if (restChip != null) Text("· $restChip", fontSize = 12.sp, color = FLTheme.colors.textSecondary)
+                        // "3 rounds · 1 min rest between rounds" (PRD §22.7).
+                        Text(ProgrammingSummary.blockSubtitle(row), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = FLTheme.colors.textSecondary)
                     }
                 }
+                // WI-05: the training block's educational description.
+                ProgrammingSummary.blockDescription(row)?.let { Text(it, fontSize = 12.sp, color = FLTheme.colors.textSecondary) }
                 // EMOM exercise cards show each member's target (PRD §5).
                 val isEmom = metrics?.emom != null
                 fun target(t: WorkoutTask) = if (isEmom && !t.isRest) com.fitnesslink.fit.model.EmomMath.targetText(t) else null
-                row.task?.let { lead -> WorkoutMovementView(task = display(lead), onClick = onTaskTap?.let { tap -> { tap(display(lead)) } }, emomTarget = target(lead)) }
-                row.advancedTasks.forEach { t -> WorkoutMovementView(task = display(t), onClick = onTaskTap?.let { tap -> { tap(display(t)) } }, emomTarget = target(t)) }
+                val timedLines = com.fitnesslink.fit.ui.session.timedIntervalLines(row)
+                // Superset / circuit members: "12 reps per round"; Tabata / HIIT members: their work intervals.
+                fun line(t: WorkoutTask): String? = when {
+                    isSuperset || isCircuit -> ProgrammingSummary.groupMemberPerRound(t)
+                    else -> timedLines[t.id]
+                }
+                row.task?.let { lead -> WorkoutMovementView(task = display(lead), onClick = onTaskTap?.let { tap -> { tap(display(lead)) } }, emomTarget = target(lead), groupLine = line(lead)) }
+                row.advancedTasks.forEach { t ->
+                    if (t.isRest) WorkoutRestView(task = t)
+                    else WorkoutMovementView(task = display(t), onClick = onTaskTap?.let { tap -> { tap(display(t)) } }, emomTarget = target(t), groupLine = line(t))
+                }
                 val lead = row.task
                 if (isInterval && !isEmom && lead != null && lead.restType == RestType.ACTIVE_RECOVERY && lead.restMovementId != null) {
                     Row(

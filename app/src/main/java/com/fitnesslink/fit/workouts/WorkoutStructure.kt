@@ -15,7 +15,7 @@ data class WorkoutPhaseSummary(
     /** Phase id, or a positional fallback for phases without one. */
     val id: String,
     val name: String,
-    /** `5 exercises`, `6 exercises · 3 sets each`, `2 supersets`, `1 circuit · 3 rounds`, `10-minute HIIT`, `Tabata · 3:50`. */
+    /** `5 exercises`, `6 exercises · 3 sets each`, `2 supersets`, `1 circuit · 3 rounds`, `10-minute HIIT`, `4-minute Tabata`, `HIIT · 5:45`. */
     val summary: String,
     val exerciseCount: Int
 ) {
@@ -87,7 +87,7 @@ object WorkoutStructure {
         return parts.joinToString(" · ")
     }
 
-    /** `10-minute HIIT` on a whole number of minutes, else `Tabata · 3:50`. */
+    /** `10-minute HIIT` on a whole number of minutes, else `HIIT · 5:45`. */
     fun intervalSummary(lead: WorkoutTask, rowTotalRounds: Int, mode: IntervalMode?): String {
         val plan = IntervalMath.plan(lead, rowTotalRounds = rowTotalRounds, mode = mode)
         val seconds = IntervalMath.blockSeconds(plan)
@@ -116,3 +116,34 @@ object WorkoutStructure {
         return if (isCircuit) RowKind.Circuit(rounds) else RowKind.Superset(rounds)
     }
 }
+
+/** Workout Information copy (Master Workout PRD §10 / §22). Pure, shared with tests. */
+object WorkoutInfoText {
+    /** `50 min · 15 exercises · Home` — the parts that are known, in that order. */
+    fun metaLine(displayTime: String, exerciseCount: Int, location: String): String =
+        listOfNotNull(
+            displayTime.trim().takeIf { it.isNotEmpty() },
+            exerciseCount.takeIf { it > 0 }?.let { WorkoutStructure.exerciseCountText(it) },
+            location.trim().takeIf { it.isNotEmpty() }
+        ).joinToString(" · ")
+
+    /** The levels as ONE label (`Beginner – Intermediate`); falls back to the legacy single level. */
+    fun levels(trainingLevels: List<String>, trainingLevel: String): String {
+        val list = trainingLevels.filter { it.isNotBlank() }.ifEmpty { listOf(trainingLevel).filter { it.isNotBlank() } }
+        return com.fitnesslink.fit.workouts.programming.ProgrammingSummary.levels(list)
+    }
+
+    /** `Delete “Leg Day”?` — the delete confirmation names the workout (WI-17). */
+    fun deleteTitle(name: String): String = if (name.isBlank()) "Delete Workout?" else "Delete “${name.trim()}”?"
+
+    /** Set targets differ between sets → the card offers expandable per-set details (WI-08). */
+    fun setsDiffer(task: WorkoutTask): Boolean {
+        if (task.sameAcrossSets || task.setConfigs.size < 2) return false
+        val first = task.setConfigs.first()
+        return task.setConfigs.any {
+            it.reps != first.reps || it.weightKg != first.weightKg || it.durationSeconds != first.durationSeconds ||
+                it.distance != first.distance || it.targetRpe != first.targetRpe
+        }
+    }
+}
+

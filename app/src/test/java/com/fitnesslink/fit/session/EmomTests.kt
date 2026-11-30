@@ -155,7 +155,8 @@ class EmomTests {
             WorkoutTask(id = "a", isMovement = true, isInterval = true, groupId = "h", intervalMode = IntervalMode.HIIT, rounds = 6),
             WorkoutTask(id = "b", isMovement = true, isInterval = true, groupId = "h")
         )
-        assertEquals(mapOf("a" to 6, "b" to 6), SessionProgress.requiredIterations(hiit))
+        // Master Workout PRD §26.3: HIIT members own their share of the N = 6 work intervals (3 + 3), not 6 each.
+        assertEquals(mapOf("a" to 3, "b" to 3), SessionProgress.requiredIterations(hiit))
     }
 
     // MARK: - Targets and formatting (§3.3)

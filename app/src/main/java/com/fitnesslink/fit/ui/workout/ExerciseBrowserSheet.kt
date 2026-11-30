@@ -69,6 +69,7 @@ import com.fitnesslink.fit.model.MovementLibraryItem
 import com.fitnesslink.fit.movements.MovementStore
 import com.fitnesslink.fit.session.QuickStartSuggestions
 import com.fitnesslink.fit.workouts.WorkoutRowOps
+import com.fitnesslink.fit.workouts.programming.GroupingRules
 import com.fitnesslink.fit.ui.components.FLImageView
 import com.fitnesslink.fit.ui.components.SearchView
 import com.fitnesslink.fit.ui.movements.MoreFiltersSelection
@@ -172,11 +173,15 @@ fun ExerciseBrowserSheet(
     val showsSuggestions = suggestionPhaseName != null && suggestions.isNotEmpty() && viewModel.searchText.isEmpty() &&
         viewModel.selectedTab == BrowserTab.All && viewModel.selectedAnatomyIds.isEmpty() && viewModel.selectedEquipmentIds.isEmpty() && viewModel.nonPrimaryFilterCount == 0
 
+    /** A superset takes at most 2 picks even when the presenter passes no cap. */
+    val effectiveMaxSelection = maxSelection ?: if (pendingGroupType == ExerciseGroupType.Superset) 2 else null
+
     /** ○ → ✓ / ✓ → ○ (PRD §18). At the cap, a new pick replaces the oldest. */
     fun toggleSelection(movement: MovementLibraryItem) {
         if (selected.any { it.id == movement.id }) { selected = selected.filter { it.id != movement.id }; return }
         var next = selected
-        if (maxSelection != null && maxSelection > 0 && next.size >= maxSelection) next = next.drop(next.size - maxSelection + 1)
+        val cap = effectiveMaxSelection
+        if (cap != null && cap > 0 && next.size >= cap) next = next.drop(next.size - cap + 1)
         selected = next + movement
     }
 
@@ -211,6 +216,11 @@ fun ExerciseBrowserSheet(
             undo(movement)
             addedIds = addedIds - movement.id
             showToast("${movement.name} removed")
+            return
+        }
+        if (pendingGroupType == ExerciseGroupType.Superset && pendingCount >= 2) {
+            // Contract §5: a superset takes exactly 2 — refuse a 3rd pick.
+            showToast("A superset takes exactly 2 exercises")
             return
         }
         onSelect(movement)
@@ -257,11 +267,8 @@ fun ExerciseBrowserSheet(
         )
     }
 
-    val minimumGroupCount = when (pendingGroupType) {
-        ExerciseGroupType.Interval -> 1
-        ExerciseGroupType.Superset, ExerciseGroupType.Circuit -> 2
-        null -> 2
-    }
+    /** Done is enabled only at a valid count: superset exactly 2, circuit 3+, interval 1+ (contract §5). */
+    val groupSelectionValid = pendingGroupType?.let { GroupingRules.isValid(it, pendingCount) } ?: (pendingCount >= 2)
     val title = (mode as? BrowserMode.Single)?.title ?: "Add Exercise"
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -280,8 +287,8 @@ fun ExerciseBrowserSheet(
                 ) {
                     Text(title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = FLTheme.colors.textPrimary, modifier = Modifier.weight(1f))
                     if (pendingGroupType != null && onDone != null && !multiSelect) {
-                        TextButton(onClick = onDone, enabled = pendingCount >= minimumGroupCount) {
-                            Text("Done", fontWeight = FontWeight.SemiBold, color = if (pendingCount >= minimumGroupCount) FLPrimary else FLTheme.colors.textTertiary)
+                        TextButton(onClick = onDone, enabled = groupSelectionValid) {
+                            Text("Done", fontWeight = FontWeight.SemiBold, color = if (groupSelectionValid) FLPrimary else FLTheme.colors.textTertiary)
                         }
                     }
                     IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Close", tint = FLTheme.colors.textPrimary) }
@@ -300,13 +307,13 @@ fun ExerciseBrowserSheet(
                 // Group-building banner
                 pendingGroupType?.let { groupType ->
                     val pendingCount = effectivePendingCount
-                    val done = if (multiSelect) "Add" else "Done"
-                    val remaining = if (groupType == ExerciseGroupType.Superset) maxOf(0, 2 - pendingCount) else 0
+                    // Structure-first contextual instructions + counter (PRD §11.4 GR-08).
                     val message = when (groupType) {
-                        ExerciseGroupType.Superset -> if (remaining > 0) "Pick $remaining more ${if (remaining == 1) "exercise" else "exercises"} for superset" else "Superset ready — tap $done"
-                        ExerciseGroupType.Circuit -> if (pendingCount < 2) "Pick at least ${2 - pendingCount} more exercises" else "$pendingCount exercises selected — tap $done or keep adding"
-                        ExerciseGroupType.Interval -> if (pendingCount < 1) "Pick one or more exercises" else "$pendingCount selected — tap $done"
+                        ExerciseGroupType.Superset -> "Select 2 exercises for your superset"
+                        ExerciseGroupType.Circuit -> "Select 3 or more exercises for your circuit"
+                        ExerciseGroupType.Interval -> "Select 1 or more exercises for your interval"
                     }
+                    val counter = if (groupType == ExerciseGroupType.Superset) "$pendingCount of 2 selected" else "$pendingCount selected"
                     val bannerColor = when (groupType) {
                         ExerciseGroupType.Superset -> PurpleTheme
                         ExerciseGroupType.Circuit -> OrangeTheme
@@ -323,7 +330,8 @@ fun ExerciseBrowserSheet(
                     ) {
                         Icon(Icons.Default.Info, contentDescription = null, tint = FLTheme.colors.onBrand, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Building ${groupType.label} — $message", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = FLTheme.colors.onBrand)
+                        Text(message, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = FLTheme.colors.onBrand, modifier = Modifier.weight(1f))
+                        Text(counter, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = FLTheme.colors.onBrand)
                     }
                 }
 
@@ -439,7 +447,11 @@ fun ExerciseBrowserSheet(
             // "Add N Exercises" (PRD §19) — the count follows the selection.
             if (multiSelect) {
                 val n = selected.size
-                val minimum = pendingGroupType?.let { WorkoutRowOps.minimumGroupCount(it) } ?: 1
+                val minimum = when (pendingGroupType) {
+                    ExerciseGroupType.Superset -> 2
+                    ExerciseGroupType.Circuit -> 3
+                    else -> 1
+                }
                 val label = when {
                     n == 0 -> "Select exercises"
                     n < minimum -> "Pick ${minimum - n} more"

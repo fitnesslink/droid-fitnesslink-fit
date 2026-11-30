@@ -47,7 +47,7 @@ fun IntervalTimelinePreview(row: TaskRow) {
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         when (plan.mode) {
-            IntervalMode.TABATA, IntervalMode.HIIT -> RoundRows(plan.roundsPerSet, plan.workSeconds, plan.restSeconds, "Round", restAfterLast = false)
+            IntervalMode.TABATA, IntervalMode.HIIT -> RoundRows(plan.roundsPerSet, plan.workSeconds, plan.restSeconds, "Round", restAfterLast = IntervalMath.restsAfterFinalRound(plan.mode))
             IntervalMode.EMOM -> {
                 val emom = com.fitnesslink.fit.model.EmomMath.plan(row)
                 EmomPreviewRows(com.fitnesslink.fit.model.EmomMath.members(row), emom?.intervalSeconds ?: plan.workSeconds)
@@ -66,7 +66,7 @@ fun IntervalTimelinePreview(row: TaskRow) {
         if (plan.mode != IntervalMode.AMRAP && plan.sets > 1) {
             Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Filled.ArrowDownward, contentDescription = null, tint = OrangeTheme, modifier = Modifier.size(12.dp))
-                Text(" ${IntervalMath.formatTime(plan.betweenSetsRestSeconds)} Rest Between Sets ", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = OrangeTheme)
+                Text(" ${IntervalMath.formatTime(plan.betweenSetsRestSeconds)} Rest Between Cycles ", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = OrangeTheme)
                 Icon(Icons.Filled.ArrowDownward, contentDescription = null, tint = OrangeTheme, modifier = Modifier.size(12.dp))
             }
             Row(
@@ -75,7 +75,7 @@ fun IntervalTimelinePreview(row: TaskRow) {
             ) {
                 Icon(Icons.Filled.Repeat, contentDescription = null, tint = FLTheme.colors.textSecondary, modifier = Modifier.size(14.dp))
                 Text(
-                    text = if (plan.sets == 2) " Set 2 repeats the same rounds" else " Sets 2–${plan.sets} repeat the same rounds",
+                    text = if (plan.sets == 2) " Cycle 2 repeats the same rounds" else " Cycles 2–${plan.sets} repeat the same rounds",
                     fontSize = 12.sp, fontWeight = FontWeight.Medium, color = FLTheme.colors.textSecondary
                 )
             }

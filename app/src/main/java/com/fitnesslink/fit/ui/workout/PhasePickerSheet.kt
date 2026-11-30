@@ -2,6 +2,10 @@ package com.fitnesslink.fit.ui.workout
 
 import com.fitnesslink.fit.ui.theme.FLTheme
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.ui.graphics.vector.ImageVector
+import com.fitnesslink.fit.workouts.programming.PhaseCatalog
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,11 +19,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AddCircle
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -60,14 +61,20 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
- * Picker for adding a phase to the workout (iOS `PhasePickerSheet`):
- * Suggested (system) / My Phases (custom, with rename + delete) / My
- * Templates (phase-with-tasks) / inline Create New Phase.
+ * Add Phase sheet (Master Workout PRD §8.2, mock p3 left, contract §4): the 8
+ * standard phases with icon + one-line description ([onPickStandard] maps
+ * each to the system phase by `PhaseCatalog` key — prod's "Warmup" is the
+ * Warm-Up row — else the user's phase of that name, else creates one), then
+ * My Phases (user phases with rename + delete, and saved phase templates),
+ * then Custom Phase (create + attach). Picking attaches the phase and the
+ * builder expands it (PH-03).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PhasePickerSheet(
     alreadyAttachedIds: Set<String>,
+    attachedPhaseNames: List<String> = emptyList(),
+    onPickStandard: (PhaseCatalog.Entry) -> Unit,
     onPick: (AvailableWorkoutPhase) -> Unit,
     onPickTemplate: ((WorkoutPhaseTemplate) -> Unit)? = null,
     onDismiss: () -> Unit
@@ -75,10 +82,13 @@ fun PhasePickerSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     val available by WorkoutPhaseStore.available.collectAsState()
-    val systemPhases = available.filter { it.isSystem }.sortedBy { it.sortOrder }
-    val customPhases = available.filter { !it.isSystem }
+    val attachedKeys = attachedPhaseNames.map { PhaseCatalog.normalized(it) }.toSet()
+    // Standard names are offered by the rows above; My Phases lists everything else.
+    val myPhases = available.filter { !PhaseCatalog.isStandard(it.name) || PhaseCatalog.entry(it.name)?.let { e -> PhaseCatalog.normalized(e.name) != PhaseCatalog.normalized(it.name) } == true }
+        .sortedWith(compareBy({ it.isSystem.not() }, { it.name.lowercase(Locale.US) }))
 
     var newPhaseName by remember { mutableStateOf("") }
+    var showCustomField by remember { mutableStateOf(false) }
     var inlineError by remember { mutableStateOf<String?>(null) }
     var isCreating by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<AvailableWorkoutPhase?>(null) }
@@ -96,15 +106,22 @@ fun PhasePickerSheet(
         }
     }
 
-    fun create() {
+    /** Custom Phase: reuse the user's phase of that name when it exists, else create it; then attach. */
+    fun createCustom() {
         val name = newPhaseName.trim()
         if (name.isEmpty() || isCreating) return
         inlineError = null
+        PhaseCatalog.standard.firstOrNull { PhaseCatalog.normalized(it.name) == PhaseCatalog.normalized(name) }?.let {
+            onPickStandard(it); onDismiss(); return
+        }
+        available.firstOrNull { it.name.equals(name, ignoreCase = true) }?.let { onPick(it); onDismiss(); return }
         isCreating = true
         scope.launch {
             try {
-                WorkoutPhaseStore.create(name)
+                val id = WorkoutPhaseStore.create(name)
+                onPick(AvailableWorkoutPhase(id = id, name = name, sortOrder = 0, isSystem = false))
                 newPhaseName = ""
+                onDismiss()
             } catch (e: Exception) {
                 inlineError = e.message ?: "Couldn't create the phase."
             } finally {
@@ -162,33 +179,34 @@ fun PhasePickerSheet(
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = FLTheme.colors.background, contentColor = FLTheme.colors.textPrimary) {
         LazyColumn(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             item {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Add Phase", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    TextButton(onClick = onDismiss) { Text("Done", fontWeight = FontWeight.SemiBold, color = FLPrimary) }
+                Column(modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Add Phase", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Text("Choose a phase type to organize your workout.", fontSize = 13.sp, color = FLTheme.colors.textSecondary)
                 }
             }
-            if (systemPhases.isNotEmpty()) {
-                item { SectionHeader("Suggested") }
-                items(systemPhases, key = { "sys-${it.id}" }) { phase ->
-                    PhaseRow(phase, alreadyAttachedIds.contains(phase.id.lowercase(Locale.US)), onPick = { onPick(phase); onDismiss() })
-                }
+            items(PhaseCatalog.standard, key = { "std-${it.name}" }) { entry ->
+                CatalogPhaseRow(
+                    icon = entry.icon, tint = entry.tint, title = entry.name, subtitle = entry.description,
+                    isAttached = attachedKeys.contains(PhaseCatalog.normalized(entry.name)),
+                    onClick = { onPickStandard(entry); onDismiss() }
+                )
             }
-            if (customPhases.isNotEmpty()) {
-                item { SectionHeader("My Phases") }
-                items(customPhases, key = { "custom-${it.id}" }) { phase ->
-                    PhaseRow(
-                        phase, alreadyAttachedIds.contains(phase.id.lowercase(Locale.US)),
-                        onPick = { onPick(phase); onDismiss() },
-                        onRename = { renameTarget = phase; renameDraft = phase.name },
-                        onDelete = { deleteTarget = phase }
-                    )
-                }
+            if (myPhases.isNotEmpty() || (onPickTemplate != null && templates.isNotEmpty())) {
+                item { SectionHeader(PhaseCatalog.MY_PHASES_TITLE) }
+            }
+            items(myPhases, key = { "mine-${it.id}" }) { phase ->
+                PhaseRow(
+                    phase, alreadyAttachedIds.contains(phase.id.lowercase(Locale.US)),
+                    onPick = { onPick(phase); onDismiss() },
+                    onRename = if (phase.isSystem) null else ({ renameTarget = phase; renameDraft = phase.name }),
+                    onDelete = if (phase.isSystem) null else ({ deleteTarget = phase })
+                )
             }
             if (onPickTemplate != null && templates.isNotEmpty()) {
-                item { SectionHeader("My Templates") }
+                item { Text("Templates", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = FLTheme.colors.textTertiary, modifier = Modifier.padding(top = 6.dp, bottom = 4.dp)) }
                 items(templates, key = { "tpl-${it.id}" }) { template ->
                     Row(
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(FLTheme.colors.surface)
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(FLTheme.colors.surface)
                             .clickable(enabled = loadingTemplateId == null) {
                                 templateError = null
                                 loadingTemplateId = template.id
@@ -210,7 +228,7 @@ fun PhasePickerSheet(
                         Icon(Icons.Filled.Layers, contentDescription = null, tint = PurpleTheme, modifier = Modifier.size(18.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(template.name, fontSize = 15.sp, color = FLTheme.colors.textPrimary)
-                            Text(if (template.taskCount == 1) "1 task" else "${template.taskCount} tasks", fontSize = 12.sp, color = FLTheme.colors.textSecondary)
+                            Text(if (template.taskCount == 1) "1 item" else "${template.taskCount} items", fontSize = 12.sp, color = FLTheme.colors.textSecondary)
                         }
                         if (loadingTemplateId == template.id) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                         else if (template.isSystem) PickerBadge("System", FLPrimary)
@@ -220,23 +238,50 @@ fun PhasePickerSheet(
                 templateError?.let { item { Text(it, fontSize = 12.sp, color = FLTheme.colors.danger) } }
             }
             item {
-                SectionHeader("Create New Phase")
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = newPhaseName, onValueChange = { newPhaseName = it }, placeholder = { Text("e.g. Mobility") },
-                        singleLine = true, modifier = Modifier.weight(1f)
-                    )
-                    if (isCreating) CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
-                    else Icon(
-                        Icons.Filled.AddCircle, contentDescription = "Create phase",
-                        tint = if (newPhaseName.isBlank()) FLTheme.colors.textTertiary else FLPrimary,
-                        modifier = Modifier.size(28.dp).clickable(enabled = newPhaseName.isNotBlank()) { create() }
-                    )
+                Spacer(Modifier.height(8.dp))
+                CatalogPhaseRow(
+                    icon = PhaseCatalog.icon(""), tint = PhaseCatalog.tint(""), title = PhaseCatalog.CUSTOM_PHASE_TITLE,
+                    subtitle = "Create a personalized workout phase (e.g. Skill, Power, Technique).", isAttached = false,
+                    onClick = { showCustomField = !showCustomField }
+                )
+                if (showCustomField) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+                        OutlinedTextField(
+                            value = newPhaseName, onValueChange = { newPhaseName = it }, placeholder = { Text("Phase name, e.g. Power") },
+                            singleLine = true, modifier = Modifier.weight(1f)
+                        )
+                        if (isCreating) CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                        else TextButton(enabled = newPhaseName.isNotBlank(), onClick = { createCustom() }) {
+                            Text("Add", fontWeight = FontWeight.SemiBold, color = if (newPhaseName.isBlank()) FLTheme.colors.textTertiary else FLPrimary)
+                        }
+                    }
                 }
                 inlineError?.let { Text(it, fontSize = 12.sp, color = FLTheme.colors.danger, modifier = Modifier.padding(top = 4.dp)) }
                 Spacer(modifier = Modifier.height(32.dp))
             }
         }
+    }
+}
+
+@Composable
+private fun CatalogPhaseRow(icon: ImageVector, tint: Color, title: String, subtitle: String, isAttached: Boolean, onClick: () -> Unit) {
+    Column {
+        Row(
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(FLTheme.colors.surface)
+                .clickable(enabled = !isAttached, onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(modifier = Modifier.size(36.dp).clip(RoundedCornerShape(9.dp)).background(tint.copy(alpha = 0.15f)), contentAlignment = Alignment.Center) {
+                Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = if (isAttached) FLTheme.colors.textSecondary else FLTheme.colors.textPrimary)
+                Text(subtitle, fontSize = 12.sp, color = FLTheme.colors.textSecondary)
+            }
+            if (isAttached) Text("Added", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = FLTheme.colors.textSecondary)
+            else Icon(Icons.Filled.KeyboardArrowRight, contentDescription = null, tint = FLTheme.colors.textTertiary)
+        }
+        Spacer(modifier = Modifier.height(6.dp))
     }
 }
 
@@ -264,10 +309,7 @@ private fun PhaseRow(
                 .clickable(enabled = !isAttached, onClick = onPick).padding(horizontal = 12.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Icon(
-                if (phase.isSystem) Icons.Filled.AutoAwesome else Icons.Filled.Label, contentDescription = null,
-                tint = if (phase.isSystem) FLPrimary else BlueTheme, modifier = Modifier.size(18.dp)
-            )
+            Icon(PhaseCatalog.icon(phase.name), contentDescription = null, tint = PhaseCatalog.tint(phase.name), modifier = Modifier.size(18.dp))
             Text(phase.name, fontSize = 15.sp, color = if (isAttached) FLTheme.colors.textSecondary else FLTheme.colors.textPrimary, modifier = Modifier.weight(1f))
             if (isAttached) Text("Added", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = FLTheme.colors.textSecondary)
             else if (!phase.isSystem) PickerBadge("Custom", BlueTheme)

@@ -36,6 +36,8 @@ import com.fitnesslink.fit.workouts.WorkoutRowOps
 import com.fitnesslink.fit.workouts.WorkoutSaveEvent
 import com.fitnesslink.fit.workouts.WorkoutStore
 import com.fitnesslink.fit.workouts.WorkoutTaskInputs
+import com.fitnesslink.fit.workouts.programming.GroupingRules
+import com.fitnesslink.fit.workouts.programming.ProgrammingOps
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
@@ -53,13 +55,27 @@ import java.util.UUID
  */
 class WorkoutEditorViewModel : ViewModel() {
     var workout by mutableStateOf(Workout())
-        private set
+        internal set // builder / programming extension files (WorkoutEditorViewModelBuilder.kt …) mutate it
     var isNewWorkout by mutableStateOf(true)
         private set
     var isDirty by mutableStateOf(false)
     var isMultiSelectMode by mutableStateOf(false)
+
+    // Master Workout PRD shared state (builder / programming areas) — mirrors iOS.
+    /** Phases the user collapsed (expanded by default). Visual only. */
+    var collapsedPhaseIds by mutableStateOf<Set<String>>(emptySet())
+    /** Phase in "Group Exercises" selection mode; picks live in the existing selection set. */
+    var groupingPhaseIndex by mutableStateOf<Int?>(null)
+    /** Drives the slide-up Move to Phase selector. */
+    var moveToPhaseContext by mutableStateOf<MoveToPhaseContext?>(null)
+    /** Brief confirmation ("Moved to Strength"); the screen clears it after showing. */
+    var toastMessage by mutableStateOf<String?>(null)
+    /** Workout as last successfully saved/loaded; Discard Changes reverts to it. */
+    var lastSavedWorkout by mutableStateOf<Workout?>(null)
+    /** Exercise whose Exercise History sheet is open. */
+    var exerciseHistoryContext by mutableStateOf<ExerciseHistoryContext?>(null)
     var selectedTaskIds by mutableStateOf<Set<String>>(emptySet())
-        private set
+        internal set
     var showExerciseBrowser by mutableStateOf(false)
     var showCreateExercise by mutableStateOf(false)
     /** Rest task whose active-recovery movement is being picked (single-select browser). */
@@ -121,10 +137,10 @@ class WorkoutEditorViewModel : ViewModel() {
 
     fun createNewWorkout() {
         viewModelScope.launch { WorkoutPhaseStore.refresh() }
-        val systemPhases = WorkoutPhaseStore.systemPhases.map {
-            WorkoutPhase(id = it.id.lowercase(Locale.US), name = it.name, order = it.sortOrder, isSystem = true)
-        }
-        workout = Workout(id = UUID.randomUUID().toString().lowercase(Locale.US), name = "", phases = systemPhases)
+        // Master Workout PRD WB-06 / PH-01: new workouts start with NO phases.
+        workout = Workout(id = UUID.randomUUID().toString().lowercase(Locale.US), name = "", phases = emptyList())
+        lastSavedWorkout = null
+        collapsedPhaseIds = emptySet()
         equipmentTags = ContentTagSelection(isLoaded = true)
         anatomyTags = ContentTagSelection(isLoaded = true)
         tagsRevision++
@@ -138,6 +154,8 @@ class WorkoutEditorViewModel : ViewModel() {
         var loaded = DatabaseManager.workout(id) ?: Workout(id = id)
         loaded = WorkoutRowOps.normalizeMovementFlags(loaded.hydrateGroupRounds()).recoverEstimatedTimeFromDisplayString()
         workout = loaded
+        lastSavedWorkout = loaded
+        collapsedPhaseIds = emptySet()
         isNewWorkout = false
         isDirty = false
         localImageUri = null
@@ -275,6 +293,7 @@ class WorkoutEditorViewModel : ViewModel() {
         if (workout.name.isBlank()) workout = workout.copy(name = "My Workout")
         val wasNew = isNewWorkout
         DatabaseManager.insertWorkout(workout)
+        lastSavedWorkout = workout // local-first: the cache write is the save Discard Changes reverts to
         isDirty = false
         saveErrorMessage = null
         saveErrorIsFatal = false
@@ -442,8 +461,15 @@ class WorkoutEditorViewModel : ViewModel() {
                 intervalRestSeconds = t.intervalRestSeconds, intervalWindowSeconds = t.intervalWindowSeconds, intervalSets = t.intervalSets,
                 intervalSetRestSeconds = t.intervalSetRestSeconds, restTypeId = t.restTypeId, restMovementId = t.restMovementId,
                 sameAcrossSets = t.sameAcrossSets,
-                setConfigs = t.setConfigs.map { com.fitnesslink.fit.model.api.WorkoutPhaseTemplateSetConfig(it.setNumber, it.reps, it.weightKg, it.durationSeconds, it.isDropSet, it.isWarmup) },
-                movementName = t.movementName, movementThumbnailUrl = t.movementThumbnailUrl
+                setConfigs = t.setConfigs.map {
+                    com.fitnesslink.fit.model.api.WorkoutPhaseTemplateSetConfig(
+                        it.setNumber, it.reps, it.weightKg, it.durationSeconds, it.isDropSet, it.isWarmup,
+                        distance = it.distance, distanceUnit = it.distanceUnit, targetRpe = it.targetRpe
+                    )
+                },
+                movementName = t.movementName, movementThumbnailUrl = t.movementThumbnailUrl,
+                distance = t.distance, distanceUnit = t.distanceUnit, targetRpe = t.targetRpe, resistance = t.resistance,
+                intervalSequence = t.intervalSequence, programmedMetrics = t.programmedMetrics
             )
         }
         val rows = WorkoutRowOps.taskRowsFromTemplate(modelTasks, ClassificationStore.workoutTaskTypeId("Rest"))
@@ -532,18 +558,18 @@ class WorkoutEditorViewModel : ViewModel() {
     fun addExercise(movement: MovementLibraryItem, phaseIndex: Int): String? {
         val phase = workout.phases.getOrNull(phaseIndex) ?: return null
         val fresh = DatabaseManager.movement(movement.id) ?: movement
-        val task = WorkoutRowOps.makeMovementTask(fresh).copy(order = phase.taskRows.size, phaseId = phase.id, phaseName = phase.name, workoutPhaseId = phase.id)
+        // makeMovementTask seeds the contextual metrics (Master Workout PRD §10.3).
+        val task = WorkoutRowOps.makeMovementTask(fresh)
+            .copy(order = phase.taskRows.size, phaseId = phase.id, phaseName = phase.name, workoutPhaseId = phase.id)
 
         val groupType = pendingGroupType
         if (groupType != null) {
+            // Contract §5: a superset takes exactly 2 — a 3rd pick is refused; Done (not an auto-return) finalizes.
+            if (groupType == ExerciseGroupType.Superset && pendingGroupTaskIds.size >= 2) return null
             pendingGroupTaskIds = pendingGroupTaskIds + task.id
             updatePhase(phaseIndex) { it.copy(taskRows = it.taskRows + TaskRow(task = task)) }
             DatabaseManager.logRecentMovement(fresh.id)
             isDirty = true
-            if (groupType == ExerciseGroupType.Superset && pendingGroupTaskIds.size >= 2) {
-                finalizePendingGroup()
-                showExerciseBrowser = false
-            }
             return task.id
         }
 
@@ -564,8 +590,8 @@ class WorkoutEditorViewModel : ViewModel() {
 
     fun finalizePendingGroup() {
         val type = pendingGroupType
-        val minCount = type?.let(WorkoutRowOps::minimumGroupCount) ?: 2
-        if (type == null || pendingGroupTaskIds.size < minCount || (type == ExerciseGroupType.Interval && pendingIntervalMode == null)) {
+        // Contract §5: superset exactly 2, circuit 3+, interval 1+.
+        if (type == null || !GroupingRules.isValid(type, pendingGroupTaskIds.size) || (type == ExerciseGroupType.Interval && pendingIntervalMode == null)) {
             pendingGroupType = null
             pendingGroupTaskIds = emptyList()
             clearIntervalSetupState()
@@ -632,7 +658,9 @@ class WorkoutEditorViewModel : ViewModel() {
 
     fun replaceMovement(taskId: String, movement: MovementLibraryItem) {
         val fresh = DatabaseManager.movement(movement.id) ?: movement
-        forTask(taskId) { WorkoutRowOps.replaced(it, fresh) }
+        // Master Workout PRD §19.5: keep sets / rounds + shared metric targets; clear Instructions.
+        val equipment = equipmentNames(fresh)
+        forTask(taskId) { WorkoutRowOps.replaced(ProgrammingOps.applyReplacementProgramming(it, fresh.name, equipment), fresh) }
         DatabaseManager.logRecentMovement(fresh.id)
         isDirty = true
     }
@@ -790,6 +818,12 @@ class WorkoutEditorViewModel : ViewModel() {
         )
         if (newRows === phase.taskRows) return
         updatePhase(phaseIndex) { it.copy(taskRows = newRows) }
+        if (type != ExerciseGroupType.Interval) {
+            // Master Workout PRD §11.6: shared rounds = max of the members' set counts.
+            var picked = phase.taskRows.mapNotNull { it.task }.filter { it.isMovement && selectedTaskIds.contains(it.id) }
+            if (type == ExerciseGroupType.Superset) picked = picked.take(2)
+            picked.firstOrNull()?.let { applySharedRounds(it.id, picked.map { t -> t.sets }) }
+        }
         selectedTaskIds = emptySet()
         isMultiSelectMode = false
         isDirty = true
@@ -807,7 +841,8 @@ class WorkoutEditorViewModel : ViewModel() {
 
     fun ungroupExercise(taskId: String, phaseIndex: Int) {
         if (phaseIndex !in workout.phases.indices) return
-        updatePhase(phaseIndex) { it.copy(taskRows = WorkoutRowOps.ungroupRows(it.taskRows, taskId)) }
+        // Master Workout PRD §11.9: rounds → sets, metrics + instructions kept, block rest / interval timing dropped.
+        updatePhase(phaseIndex) { it.copy(taskRows = ProgrammingOps.ungrouped(it.taskRows, taskId)) }
         isDirty = true
     }
 
@@ -900,7 +935,7 @@ class WorkoutEditorViewModel : ViewModel() {
 
     // MARK: - Helpers
 
-    private fun locateRow(taskId: String): Pair<Int, Int>? {
+    internal fun locateRow(taskId: String): Pair<Int, Int>? {
         workout.phases.forEachIndexed { pi, phase ->
             val ri = phase.taskRows.indexOfFirst { it.task?.id == taskId }
             if (ri >= 0) return pi to ri
@@ -908,14 +943,14 @@ class WorkoutEditorViewModel : ViewModel() {
         return null
     }
 
-    private fun updatePhase(index: Int, transform: (WorkoutPhase) -> WorkoutPhase) {
+    internal fun updatePhase(index: Int, transform: (WorkoutPhase) -> WorkoutPhase) {
         val phases = workout.phases.toMutableList()
         phases[index] = transform(phases[index])
         workout = workout.copy(phases = phases)
     }
 
     /** Apply [transform] to the row whose LEAD task is [taskId]. */
-    private fun forRow(taskId: String, transform: (TaskRow) -> TaskRow) {
+    internal fun forRow(taskId: String, transform: (TaskRow) -> TaskRow) {
         val (pi, ri) = locateRow(taskId) ?: return
         updatePhase(pi) { phase ->
             val rows = phase.taskRows.toMutableList()
@@ -926,7 +961,7 @@ class WorkoutEditorViewModel : ViewModel() {
     }
 
     /** Apply [modify] to the task (lead or group member) with [taskId]. */
-    private fun forTask(taskId: String, modify: (WorkoutTask) -> WorkoutTask) {
+    internal fun forTask(taskId: String, modify: (WorkoutTask) -> WorkoutTask) {
         workout.phases.forEachIndexed { pi, phase ->
             phase.taskRows.forEachIndexed { ri, row ->
                 if (row.task?.id == taskId) {
@@ -961,3 +996,15 @@ class WorkoutEditorViewModel : ViewModel() {
         val estimatedTimePresets = listOf(15, 30, 45, 60, 90)
     }
 }
+
+/** Move to Phase target: one row ([taskId] = loose exercise, rest, or block lead) or, when null, every item of [sourcePhaseIndex]. */
+data class MoveToPhaseContext(
+    val taskId: String?,
+    val sourcePhaseIndex: Int,
+    val removeSourceAfterMove: Boolean = false,
+    val id: String = java.util.UUID.randomUUID().toString(),
+)
+
+/** Exercise History sheet payload. */
+data class ExerciseHistoryContext(val taskId: String, val movementId: String, val exerciseName: String)
+

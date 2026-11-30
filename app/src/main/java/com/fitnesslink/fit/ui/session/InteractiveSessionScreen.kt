@@ -187,7 +187,9 @@ fun InteractiveSessionScreen(
             items = viewModel.unconfirmedSetItems,
             onReview = { viewModel.reviewUnconfirmedSets() },
             onFinish = { viewModel.finishWithoutCompleting() },
-            onDismiss = { viewModel.showUnconfirmedSets = false }
+            onDismiss = { viewModel.showUnconfirmedSets = false },
+            onConfirm = { viewModel.confirmUnconfirmed(it) },
+            onAllConfirmed = { viewModel.continueFinishAfterConfirming() }
         )
     }
     if (showMovementInfo) MovementInfoSheet(viewModel.workoutTask) { showMovementInfo = false }

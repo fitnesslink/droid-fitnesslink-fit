@@ -35,7 +35,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.fitnesslink.fit.session.ActiveWorkoutSession
 import com.fitnesslink.fit.session.InProgressSessionEntry
+import com.fitnesslink.fit.session.ResumeCardModel
 import com.fitnesslink.fit.session.SessionDiscardRule
+import com.fitnesslink.fit.ui.theme.OrangeTheme
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
+import kotlinx.coroutines.delay
 import com.fitnesslink.fit.ui.theme.FLPrimary
 import com.fitnesslink.fit.ui.theme.FLTheme
 import kotlinx.coroutines.launch
@@ -76,37 +83,32 @@ fun SessionResumeCard(entry: InProgressSessionEntry, onResume: () -> Unit, onRes
 }
 
 /**
- * Home "Continue where you left off" banner: every unfinished session, newest first, each with a
- * discard X that confirms with [SessionDiscardRule] copy. Renders nothing when there is none.
+ * Home resume card(s) (Master Workout PRD §31.4): "Workout Paused" / "Workout in Progress", the
+ * workout name, live Elapsed Time, Workout Progress % with a bar, a full-width Resume Workout and
+ * an X to discard (confirmed with [SessionDiscardRule] copy). Every unfinished session, newest
+ * first; renders nothing when there is none.
  */
 @Composable
 fun ResumeSessionBanner(onResume: (InProgressSessionEntry) -> Unit) {
     val state by ActiveWorkoutSession.state.collectAsState()
     var entries by remember { mutableStateOf(ActiveWorkoutSession.inProgressEntries()) }
     var discardTarget by remember { mutableStateOf<InProgressSessionEntry?>(null) }
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(state.version, state.sessionId) { entries = ActiveWorkoutSession.inProgressEntries() }
     LaunchedEffect(Unit) {
         ActiveWorkoutSession.events.collect { entries = ActiveWorkoutSession.inProgressEntries() }
     }
+    // Live elapsed time while Home is on screen.
+    LaunchedEffect(entries.isEmpty()) {
+        while (entries.isNotEmpty()) { delay(1_000); nowMs = System.currentTimeMillis() }
+    }
     if (entries.isEmpty()) return
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-        Text("Continue where you left off", color = FLTheme.colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
         entries.forEach { entry ->
-            Row(
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(FLTheme.colors.surface).clickable { onResume(entry) }.padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(Modifier.size(40.dp).clip(CircleShape).background(FLPrimary), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = FLTheme.colors.onBrand)
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(entry.workoutName, color = FLTheme.colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    Text(entry.summaryText(), color = FLTheme.colors.textSecondary, fontSize = 13.sp)
-                }
-                Icon(Icons.Filled.Close, contentDescription = "Discard session", tint = FLTheme.colors.textTertiary, modifier = Modifier.size(20.dp).clickable { discardTarget = entry })
-            }
+            @Suppress("UNUSED_VARIABLE") val tick = nowMs
+            val live = ResumeCardModel.from(entry, nowMs)
+            ResumeWorkoutCard(live, onResume = { onResume(entry) }, onDiscard = { discardTarget = entry })
         }
     }
     discardTarget?.let { target ->
@@ -118,6 +120,49 @@ fun ResumeSessionBanner(onResume: (InProgressSessionEntry) -> Unit) {
             },
             onDismiss = { discardTarget = null }
         )
+    }
+}
+
+@Composable
+private fun ResumeWorkoutCard(model: ResumeCardModel, onResume: () -> Unit, onDiscard: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(FLTheme.colors.surface).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.Top) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(if (model.isPaused) OrangeTheme else FLPrimary))
+                    Text(model.statusTitle, color = if (model.isPaused) OrangeTheme else FLPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Text(model.workoutName, color = FLTheme.colors.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            Icon(Icons.Filled.Close, contentDescription = "Discard session", tint = FLTheme.colors.textTertiary, modifier = Modifier.size(22.dp).clickable { onDiscard() })
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text("Elapsed Time", color = FLTheme.colors.textSecondary, fontSize = 12.sp)
+                Text(model.elapsedText, color = FLTheme.colors.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+            }
+            model.percent?.let { p ->
+                Column(Modifier.weight(1f)) {
+                    Text("Workout Progress", color = FLTheme.colors.textSecondary, fontSize = 12.sp)
+                    Text("$p%", color = FLPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        model.percent?.let { p ->
+            LinearProgressIndicator(progress = { p / 100f }, modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                color = FLPrimary, trackColor = FLTheme.colors.background)
+        }
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(FLPrimary).clickable { onResume() }.padding(vertical = 12.dp),
+            horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = FLTheme.colors.onBrand, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Resume Workout", color = FLTheme.colors.onBrand, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+        }
     }
 }
 

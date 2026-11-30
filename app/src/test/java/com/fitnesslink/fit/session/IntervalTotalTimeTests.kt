@@ -107,21 +107,57 @@ class IntervalTotalTimeTests {
 
     // MARK: - Tabata
 
+    // Master Workout PRD §6: Tabata INCLUDES the final rest of each cycle — T = (W+R)·N·C + B·(C−1).
+
     @Test fun testTabataReadsStoredRounds() {
         val eight = makeGroup(IntervalMode.TABATA, work = 20, rest = 10, rounds = 8, sets = 1)
-        assertEquals(230, blockSeconds(eight))
+        assertEquals(240, blockSeconds(eight))
         assertHelperMatchesRunner(eight)
 
         val six = makeGroup(IntervalMode.TABATA, work = 20, rest = 10, rounds = 6, sets = 1)
         assertEquals(6, plan(six).roundsPerSet)
-        assertEquals(170, blockSeconds(six))
+        assertEquals(180, blockSeconds(six))
         assertHelperMatchesRunner(six)
         assertEquals(6, runnerPhases(six).count { it.first == IntervalPhase.WORK })
     }
 
     @Test fun testTabataMultiSet() {
         val group = makeGroup(IntervalMode.TABATA, work = 20, rest = 10, rounds = 8, sets = 3, setRest = 60)
-        assertEquals(230 * 3 + 120, blockSeconds(group))
+        assertEquals(840, blockSeconds(group)) // 14:00
+        assertHelperMatchesRunner(group)
+    }
+
+    @Test fun testTabataTwoCyclesWithBetweenCycleRest() {
+        val group = makeGroup(IntervalMode.TABATA, work = 20, rest = 10, rounds = 8, sets = 2, setRest = 60)
+        assertEquals(540, blockSeconds(group)) // 9:00
+        assertHelperMatchesRunner(group)
+        val phases = runnerPhases(group).map { it.first }
+        // Cycle 1 ends WORK → REST (its own R) → BETWEEN_SETS_REST (B); the block ends on the last rest.
+        val between = phases.indexOf(IntervalPhase.BETWEEN_SETS_REST)
+        assertEquals(IntervalPhase.REST, phases[between - 1])
+        assertEquals(IntervalPhase.REST, phases.last())
+        assertEquals(16, phases.count { it == IntervalPhase.REST })
+    }
+
+    @Test fun testTabataRemainingCountsFinalRest() {
+        val group = makeGroup(IntervalMode.TABATA, work = 20, rest = 10, rounds = 8, sets = 1)
+        val p = plan(group)
+        // On the final round's work with 20 s left: 20 s work + the final 10 s rest.
+        assertEquals(30, IntervalMath.remaining(p, set = 1, round = 8, phase = IntervalPhase.WORK, phaseRemaining = 20))
+        assertEquals(10, IntervalMath.remaining(p, set = 1, round = 8, phase = IntervalPhase.REST, phaseRemaining = 10))
+        assertEquals(240, IntervalMath.remaining(p, set = 1, round = 1, phase = IntervalPhase.WORK, phaseRemaining = 20))
+    }
+
+    @Test fun testTotalSecondsFormula() {
+        assertEquals(240, IntervalMath.totalSeconds(IntervalMode.TABATA, work = 20, rest = 10, rounds = 8, cycles = 1, betweenCyclesRest = 60))
+        assertEquals(540, IntervalMath.totalSeconds(IntervalMode.TABATA, work = 20, rest = 10, rounds = 8, cycles = 2, betweenCyclesRest = 60))
+        assertEquals(840, IntervalMath.totalSeconds(IntervalMode.TABATA, work = 20, rest = 10, rounds = 8, cycles = 3, betweenCyclesRest = 60))
+        assertEquals(480, IntervalMath.totalSeconds(IntervalMode.HIIT, work = 30, rest = 15, rounds = 3, cycles = 3, betweenCyclesRest = 60))
+    }
+
+    @Test fun testHiitThreeCyclesMatchesPrdExample() {
+        val group = makeGroup(IntervalMode.HIIT, work = 30, rest = 15, rounds = 3, sets = 3, setRest = 60)
+        assertEquals(480, blockSeconds(group)) // 8:00
         assertHelperMatchesRunner(group)
     }
 
@@ -131,17 +167,18 @@ class IntervalTotalTimeTests {
         assertEquals(30, p.workSeconds)
         assertEquals(15, p.restSeconds)
         assertEquals(6, p.roundsPerSet)
-        assertEquals(255, blockSeconds(group))
+        assertEquals(270, blockSeconds(group))
         assertHelperMatchesRunner(group)
         val phases = runnerPhases(group)
         assertEquals(List(6) { 30 }, phases.filter { it.first == IntervalPhase.WORK }.map { it.second })
-        assertEquals(List(5) { 15 }, phases.filter { it.first == IntervalPhase.REST }.map { it.second })
+        assertEquals(List(6) { 15 }, phases.filter { it.first == IntervalPhase.REST }.map { it.second })
 
         val bare = makeGroup(IntervalMode.TABATA)
         assertEquals(IntervalPreset.tabata.workSeconds, plan(bare).workSeconds)
         assertEquals(IntervalPreset.tabata.restSeconds, plan(bare).restSeconds)
         assertEquals(IntervalPreset.tabata.rounds, plan(bare).roundsPerSet)
-        assertEquals(230, blockSeconds(bare))
+        assertEquals(240, blockSeconds(bare))
+        assertEquals(IntervalPreset.tabata.totalSeconds, blockSeconds(bare))
     }
 
     // MARK: - EMOM / AMRAP
