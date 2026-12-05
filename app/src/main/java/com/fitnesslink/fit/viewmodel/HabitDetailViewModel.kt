@@ -8,6 +8,8 @@ import androidx.lifecycle.viewModelScope
 import com.fitnesslink.fit.goals.GoalStore
 import com.fitnesslink.fit.goals.HabitActivity
 import com.fitnesslink.fit.goals.HabitDayStatus
+import com.fitnesslink.fit.goals.SupportingHabitStore
+import com.fitnesslink.fit.model.CompletionType
 import com.fitnesslink.fit.model.Habit
 import com.fitnesslink.fit.model.HabitLog
 import com.fitnesslink.fit.model.HabitStats
@@ -41,6 +43,9 @@ class HabitDetailViewModel : ViewModel() {
         private set
     var isRefreshing by mutableStateOf(false)
         private set
+    /** Completed today from a FitnessLink record (HAB-04) — can't be un-checked. */
+    var isAutoCompletedToday by mutableStateOf(false)
+        private set
 
     private var habitId: String = ""
 
@@ -62,8 +67,13 @@ class HabitDetailViewModel : ViewModel() {
     private fun hydrateFromCache() {
         val cached = GoalStore.habit(habitId)
         if (cached != null) habit = cached
-        streak = GoalStore.streak(habitId) ?: Streak(habitId = habitId)
-        goalTitle = habit.goalId?.let { GoalStore.goal(it)?.title?.takeIf { t -> t.isNotBlank() } }
+        // Goals PRD 2.0 §4: the current streak is computed from local logs over the
+        // habit's scheduled weekdays; longest never drops below the stored value.
+        val index = SupportingHabitStore.index()
+        val stored = GoalStore.streak(habitId) ?: Streak(habitId = habitId)
+        val current = cached?.let { SupportingHabitStore.streak(it, index) } ?: stored.currentCount
+        streak = stored.copy(currentCount = current, longestCount = maxOf(stored.longestCount, current))
+        goalTitle = (index.primaryGoal(habitId) ?: habit.goalId?.let { GoalStore.goal(it) })?.title?.takeIf { t -> t.isNotBlank() }
 
         val now = System.currentTimeMillis()
         val days = HabitActivity.windowDays(now, WEEKS)
@@ -75,14 +85,16 @@ class HabitDetailViewModel : ViewModel() {
         stats = HabitActivity.stats(dayStatuses.values, streak)
         recentLogs = GoalStore.habitLogs(habitId, limit = 7)
         isCompletedToday = GoalStore.isCompletedToday(habitId)
+        isAutoCompletedToday = GoalStore.habitLog(habitId)?.completionType == CompletionType.Auto
     }
 
     /** Toggle today's completion (Android improvement over both platforms). */
     fun toggleToday() {
         if (habitId.isEmpty()) return
+        if (isCompletedToday && isAutoCompletedToday) return
         val target = !isCompletedToday
         isCompletedToday = target
-        viewModelScope.launch { GoalStore.logHabit(habitId, target) }
+        viewModelScope.launch { SupportingHabitStore.setCompleted(habitId, target) }
     }
 
     companion object {

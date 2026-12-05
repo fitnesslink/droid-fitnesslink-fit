@@ -50,6 +50,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,6 +68,8 @@ import androidx.compose.ui.unit.sp
 import com.fitnesslink.fit.goals.GoalFormat
 import com.fitnesslink.fit.goals.GoalReminderScheduler
 import com.fitnesslink.fit.goals.GoalStore
+import com.fitnesslink.fit.goals.SupportingHabitStore
+import com.fitnesslink.fit.model.HabitSchedule
 import com.fitnesslink.fit.model.CustomGoalMetric
 import com.fitnesslink.fit.model.GoalActivity
 import com.fitnesslink.fit.model.GoalFrequency
@@ -165,6 +168,8 @@ fun GoalCreationScreen(
                 Step.FREQUENCY -> FrequencyStep(model)
                 Step.TIME_FRAME -> TimeFrameStep(model)
                 Step.TRACKING -> TrackingStep(model)
+                Step.SUPPORTING_HABITS -> SupportingHabitsStep(model)
+                Step.CONFIGURE_HABIT -> ConfigureHabitStep(model)
                 Step.REVIEW -> ReviewStep(model)
                 Step.CONFIRMATION -> ConfirmationStep(
                     model,
@@ -208,12 +213,14 @@ private fun stepTitle(model: GoalSetupViewModel): String = when (model.currentSt
         GoalSubtype.CustomGoal -> "Name your goal"
         else -> "Choose a routine"
     }
+    Step.CONFIGURE_HABIT -> "Configure Habit ${model.configureIndex + 1} of ${model.habitPicker.drafts.size}"
     else -> model.currentStep.title
 }
 
 private fun stepSubtitle(step: Step): String? = when (step) {
     Step.CATEGORY -> "Choose a goal to get started. You can always add more later."
     Step.TIME_FRAME -> "Recommendations are estimates, not guarantees. You can change this later."
+    Step.SUPPORTING_HABITS -> "Choose habits that complement your goal and help you stay consistent. This is optional, and you can always add or change them later."
     else -> null
 }
 
@@ -786,8 +793,15 @@ private fun TrackingStep(model: GoalSetupViewModel) {
         GoalCard("Reminders") {
             GoalToggle("Remind me", model.reminderEnabled, { model.reminderEnabled = it })
             if (model.reminderEnabled) {
-                GoalTimeRow("Time", model.reminderTime) { model.reminderTime = it }
-                GoalNote(if (model.flexibleSchedule) "Every day at this time." else "On your scheduled days at this time.")
+                // GOAL-REM-01: schedule chips + inline custom days + time + caption.
+                GoalReminderScheduleEditor(
+                    preset = model.reminderPreset,
+                    customDays = model.reminderCustomDays.toList(),
+                    time = model.reminderTime,
+                    onPreset = model::chooseReminderPreset,
+                    onToggleDay = model::toggleReminderDay,
+                    onTime = { model.reminderTime = it }
+                )
             }
         }
     }
@@ -804,9 +818,27 @@ private fun trackingText(model: GoalSetupViewModel): String {
     }
 }
 
+/** GSP-01 / HAB-01: optional supporting habits from the category's catalog plus custom habits. */
+@Composable
+private fun SupportingHabitsStep(model: GoalSetupViewModel) {
+    val goalTitle = runCatching { model.buildGoal().title }.getOrNull()
+    SupportingHabitSelection(model.habitPicker, goalTitle)
+}
+
+/** HAB-02 / HAB-03: one page per selected habit. */
+@Composable
+private fun ConfigureHabitStep(model: GoalSetupViewModel) {
+    val draft = model.configuringDraft ?: return
+    val goalTitle = runCatching { model.buildGoal().title }.getOrNull()
+    var inherited by remember(draft.catalogKey) { mutableStateOf<String?>(null) }
+    LaunchedEffect(draft.catalogKey) {
+        inherited = withContext(Dispatchers.IO) { SupportingHabitStore.inheritedTargetText(draft.catalog?.inheritedTarget) }
+    }
+    key(draft.id) { HabitConfigEditor(draft, goalTitle, inherited) { model.updateConfiguringDraft(it) } }
+}
+
 @Composable
 private fun ReviewStep(model: GoalSetupViewModel) {
-    val hasPinned = remember { GoalStore.pinnedGoal() != null }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         GoalCard {
             model.reviewRows.forEach { (label, value) ->
@@ -817,9 +849,15 @@ private fun ReviewStep(model: GoalSetupViewModel) {
                 }
             }
         }
+        if (model.supportingHabitRows.isNotEmpty()) {
+            GoalCard("Supporting Habits") {
+                model.supportingHabitRows.forEach { HabitBullet(it) }
+            }
+        }
         GoalCard {
+            // Goals PRD 2.0 GSP-03: pins are independent.
             GoalToggle("Pin to My Goals on Home", model.pinToHome, { model.pinToHome = it },
-                subtitle = if (hasPinned) "Replaces your current pinned goal. Nothing is deleted." else null)
+                subtitle = "Show this goal in My Goals on Home. You can pin multiple goals.")
         }
         GoalNote("Tap back to change anything before creating your goal.")
     }
@@ -838,6 +876,12 @@ private fun ConfirmationStep(model: GoalSetupViewModel, onView: (String) -> Unit
                 fontSize = 14.sp, color = goalSecondaryText())
         }
         Text(if (goal.isPinned) "Pinned to My Goals on Home." else "You can pin it to Home from the goal screen.", fontSize = 13.sp, color = goalSecondaryText())
+        val habits = model.createdHabitTitles
+        if (habits.isNotEmpty()) {
+            GoalCard(HabitSchedule.addedCountLabel(habits.size)) {
+                habits.forEach { HabitBullet(it) }
+            }
+        }
         GoalPrimaryButton("View Goal") { onView(goal.id) }
         GoalLinkButton("Create Another Goal", onAnother)
     }

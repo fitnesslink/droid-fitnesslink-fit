@@ -25,8 +25,8 @@ import com.fitnesslink.fit.model.TrajectoryStatus
 import org.json.JSONArray
 import java.util.Locale
 
-// Goals-domain DB helpers `DatabaseManager` lacks: by-id reads, cascading
-// deletes, habit-log history and the milestone cache. Extension functions
+// Goals-domain DB helpers `DatabaseManager` lacks: by-id reads, goal /
+// habit deletes, habit-log history and the milestone cache. Extension functions
 // over `rawDatabase()`. `ensureGoalsSchema()` adds the two columns the goal
 // models gained in Wave 4 (`habits.autoCompleteSource`, streak freezes)
 // guarded by `PRAGMA table_info`, for the integrator to fold into the
@@ -146,14 +146,14 @@ fun DatabaseManager.upsertGoalFull(g: Goal) {
     }, SQLiteDatabase.CONFLICT_REPLACE)
 }
 
-/** Goals PRD 8.3: one pinned goal — pinning clears every other pin locally. */
+/**
+ * Goals PRD 2.0 HOME-GOAL-01: pins are independent — pinning or unpinning a
+ * goal never touches any other goal's pin, and unpinning never deletes.
+ */
 fun DatabaseManager.setGoalPinnedLocal(id: String, pinned: Boolean) {
-    for (goal in goalsCached()) {
-        val isTarget = lcGoalKey(goal.id) == lcGoalKey(id)
-        val newValue = if (isTarget) pinned else (if (pinned) false else goal.isPinned)
-        if (goal.isPinned == newValue) continue
-        upsertGoalFull(goal.copy(isPinned = newValue))
-    }
+    val goal = goalById(id) ?: return
+    if (goal.isPinned == pinned) return
+    upsertGoalFull(goal.copy(isPinned = pinned))
 }
 
 // MARK: - Goal entries (manual check-ins)
@@ -263,26 +263,23 @@ fun DatabaseManager.goalCompletedSessions(userId: String, sinceMillis: Long): Li
 ).use { c -> buildList { while (c.moveToNext()) add(GoalSessionRecord(c.gText(0), c.gText(1), c.getLong(2), c.gTextOrNull(3))) } }
 
 /**
- * iOS `GoalDetailViewModel.deleteGoal` cascade: habits with their streak and
- * log rows, the milestone cache, then the goal. Returns the habits that were
- * removed so the caller can queue their server deletes.
+ * Deletes the goal row with its milestones, definition and check-ins. Its
+ * habits are kept (Goals PRD 2.0 §1.5): they lose this goal's link and, with
+ * no other link, become orphans the user reviews in Manage → Unlinked habits.
  */
-fun DatabaseManager.deleteGoalCascade(goalId: String): List<Habit> {
-    val habits = habitsCached(goalId)
+fun DatabaseManager.deleteGoalLocal(goalId: String) {
     val db = goalsDb()
+    ensureGoalsSchema()
     db.beginTransaction()
     try {
-        for (habit in habits) deleteHabitCascade(habit.id)
         db.delete("milestones", "LOWER(goalId)=?", arrayOf(lcGoalKey(goalId)))
         db.delete("goals", "LOWER(id)=?", arrayOf(lcGoalKey(goalId)))
-        ensureGoalsSchema()
         db.delete("goal_definitions", "LOWER(id)=?", arrayOf(lcGoalKey(goalId)))
         db.delete("goal_entries", "LOWER(goalId)=?", arrayOf(lcGoalKey(goalId)))
         db.setTransactionSuccessful()
     } finally {
         db.endTransaction()
     }
-    return habits
 }
 
 // MARK: - Habits
@@ -393,6 +390,36 @@ fun DatabaseManager.habitLogsFor(habitId: String, sinceMillis: Long? = null, lim
 fun DatabaseManager.firstHabitLogAt(habitId: String): Long? = goalsDb().rawQuery(
     "SELECT MIN(completedAt) FROM habit_logs WHERE LOWER(habitId)=?", arrayOf(lcGoalKey(habitId))
 ).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null }
+
+/** Completion timestamps for a habit on/after [sinceMillis] (streaks are computed from these). */
+fun DatabaseManager.habitLogTimes(habitId: String, sinceMillis: Long): List<Long> = goalsDb().rawQuery(
+    "SELECT completedAt FROM habit_logs WHERE LOWER(habitId)=? AND completedAt>=?", arrayOf(lcGoalKey(habitId), sinceMillis.toString())
+).use { c -> buildList { while (c.moveToNext()) add(c.getLong(0)) } }
+
+/** Every log stamped inside [startMillis, endMillis) — the Today lists' completion state, keyed by lower-cased habit id. */
+fun DatabaseManager.habitLogsBetween(startMillis: Long, endMillis: Long): Map<String, List<HabitLog>> = goalsDb().rawQuery(
+    "SELECT id, habitId, userId, completedAt, completionType, actualValue, notes FROM habit_logs WHERE completedAt>=? AND completedAt<?",
+    arrayOf(startMillis.toString(), endMillis.toString())
+).use { c ->
+    buildList {
+        while (c.moveToNext()) add(
+            HabitLog(
+                id = c.gText(0), habitId = c.gText(1), userId = c.gText(2), completedAt = c.getLong(3),
+                completionType = goalEnum(c.gText(4), CompletionType.Manual), actualValue = c.gDoubleOrNull(5), notes = c.gTextOrNull(6)
+            )
+        )
+    }
+}.groupBy { lcGoalKey(it.habitId) }
+
+/** Deletes every log of [habitId] inside [startMillis, endMillis); returns the removed log ids. */
+fun DatabaseManager.deleteHabitLogsBetween(habitId: String, startMillis: Long, endMillis: Long): List<String> {
+    val db = goalsDb()
+    val args = arrayOf(lcGoalKey(habitId), startMillis.toString(), endMillis.toString())
+    val ids = db.rawQuery("SELECT id FROM habit_logs WHERE LOWER(habitId)=? AND completedAt>=? AND completedAt<?", args)
+        .use { c -> buildList { while (c.moveToNext()) add(lcGoalKey(c.gText(0))) } }
+    db.delete("habit_logs", "LOWER(habitId)=? AND completedAt>=? AND completedAt<?", args)
+    return ids
+}
 
 // MARK: - Milestones (display cache; the server is authoritative)
 

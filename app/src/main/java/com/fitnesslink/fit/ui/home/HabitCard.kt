@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import com.fitnesslink.fit.model.HabitTodayItem
 import com.fitnesslink.fit.model.HabitType
 import com.fitnesslink.fit.ui.goals.StreakBadge
+import com.fitnesslink.fit.ui.goals.habitCatalogIcon
 import com.fitnesslink.fit.ui.theme.BlueTheme
 import com.fitnesslink.fit.ui.theme.FLPrimary
 
@@ -122,7 +123,7 @@ fun HabitCard(
                 )
             } else {
                 Icon(
-                    imageVector = habitTypeIcon(habit.habitType),
+                    imageVector = if (habit.catalogKey != null) habitCatalogIcon(habit.catalogKey, habit.habitType) else habitTypeIcon(habit.habitType),
                     contentDescription = null,
                     tint = FLTheme.colors.textTertiary,
                     modifier = Modifier.size(16.dp)

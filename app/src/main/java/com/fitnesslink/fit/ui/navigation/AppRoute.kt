@@ -125,6 +125,17 @@ sealed class AppRoute(val route: String) {
             fun createRoute(goalId: String) = "goalDetail/$goalId"
         }
     }
+    /** Goals PRD 2.0 HOME-HAB-03: Home → Today's Habits → See All. */
+    data object AllHabits : AppRoute("allHabits")
+    /** Goals PRD 2.0 §7.8: every habit once with its goals, plus Unlinked habits. */
+    data object ManageAllHabits : AppRoute("manageAllHabits")
+    /** Goals PRD 2.0 §7.6: one goal's supporting habits; `add=1` opens the add flow. */
+    data class ManageHabits(val goalId: String) : AppRoute("manageHabits/{goalId}?add={add}") {
+        companion object {
+            const val ROUTE = "manageHabits/{goalId}?add={add}"
+            fun createRoute(goalId: String, add: Boolean = false) = "manageHabits/$goalId?add=${if (add) 1 else 0}"
+        }
+    }
     data class HabitDetail(val habitId: String) : AppRoute("habitDetail/{habitId}") {
         companion object {
             const val ROUTE = "habitDetail/{habitId}"

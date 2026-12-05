@@ -13,11 +13,9 @@ import com.fitnesslink.fit.model.Habit
 import com.fitnesslink.fit.model.HabitLog
 import com.fitnesslink.fit.model.HabitTier
 import com.fitnesslink.fit.model.HabitType
-import com.fitnesslink.fit.model.ModelGson
 import com.fitnesslink.fit.model.ProgramDates
 import com.fitnesslink.fit.model.Streak
 import com.fitnesslink.fit.model.TrajectoryStatus
-import com.fitnesslink.fit.sync.SyncDomain
 import org.json.JSONArray
 import java.util.Locale
 
@@ -144,32 +142,9 @@ fun DatabaseManager.upsertHabitStreak(s: Streak) {
     }, SQLiteDatabase.CONFLICT_REPLACE)
 }
 
-/**
- * Sweep habits whose goal no longer exists locally (iOS `purgeOrphanedHabits`).
- * Only call after a successful, authoritative goals pull. Each orphan is
- * deleted with its streak and logs, and a server DELETE is queued under the
- * habits sync domain so the drain clears it remotely too.
- */
-fun DatabaseManager.purgeOrphanedHabits() {
-    val liveGoalIds = homeGoals().mapTo(HashSet()) { lcKey(it.id) }
-    val orphans = homeHabits().filter { h -> !h.goalId.isNullOrEmpty() && lcKey(h.goalId) !in liveGoalIds }
-    if (orphans.isEmpty()) return
-    val db = homeDb()
-    db.beginTransaction()
-    try {
-        for (habit in orphans) {
-            val id = lcKey(habit.id)
-            db.delete("habits", "LOWER(id)=?", arrayOf(id))
-            db.delete("streaks", "LOWER(habitId)=?", arrayOf(id))
-            db.delete("habit_logs", "LOWER(habitId)=?", arrayOf(id))
-            val payload = runCatching { ModelGson.instance.toJson(habit) }.getOrDefault("")
-            enqueueSyncEntry(SyncDomain.HABITS.wireName, habit.id, "delete", payload)
-        }
-        db.setTransactionSuccessful()
-    } finally {
-        db.endTransaction()
-    }
-}
+// Goals PRD 2.0 (HAB-06): the old `purgeOrphanedHabits` sweep is gone.
+// Habits whose goals were deleted are kept with their history and listed
+// in Manage → Unlinked habits for the user to review or remove.
 
 // MARK: - Sessions (dashboard tiles)
 

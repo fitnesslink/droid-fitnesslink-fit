@@ -19,8 +19,9 @@ import com.fitnesslink.fit.model.HabitLog
 import com.fitnesslink.fit.model.Milestone
 import com.fitnesslink.fit.model.ProgramDates
 import com.fitnesslink.fit.model.Streak
-import com.fitnesslink.fit.model.advanceHabitStreak
-import com.fitnesslink.fit.model.rollBackHabitStreak
+import com.fitnesslink.fit.model.CompletionType
+import com.fitnesslink.fit.model.GoalDay
+import com.fitnesslink.fit.model.HabitSchedule
 import com.fitnesslink.fit.network.ApiClient
 import com.fitnesslink.fit.network.ApiError
 import com.fitnesslink.fit.network.NetworkMonitor
@@ -28,19 +29,20 @@ import com.fitnesslink.fit.network.dto.AchievementDefinition
 import com.fitnesslink.fit.network.dto.GoalProgressRequest
 import com.fitnesslink.fit.persistence.DatabaseManager
 import com.fitnesslink.fit.persistence.cancelPendingEntries
-import com.fitnesslink.fit.persistence.deleteGoalCascade
-import com.fitnesslink.fit.persistence.deleteHabitLogById
+import com.fitnesslink.fit.persistence.deleteGoalLocal
+import com.fitnesslink.fit.persistence.deleteHabitCascade
+import com.fitnesslink.fit.persistence.deleteHabitLogsBetween
 import com.fitnesslink.fit.persistence.ensureGoalsSchema
 import com.fitnesslink.fit.persistence.firstHabitLogAt
 import com.fitnesslink.fit.persistence.goalById
 import com.fitnesslink.fit.persistence.goalsCached
 import com.fitnesslink.fit.persistence.habitById
 import com.fitnesslink.fit.persistence.habitLogOn
+import com.fitnesslink.fit.persistence.habitLogsBetween
 import com.fitnesslink.fit.persistence.habitLogsFor
 import com.fitnesslink.fit.persistence.habitsCached
 import com.fitnesslink.fit.persistence.milestonesForGoal
 import com.fitnesslink.fit.persistence.pendingEntityIds
-import com.fitnesslink.fit.persistence.purgeOrphanedHabits
 import com.fitnesslink.fit.persistence.replaceMilestones
 import com.fitnesslink.fit.persistence.streakFull
 import com.fitnesslink.fit.persistence.upsertHabitFull
@@ -57,6 +59,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import retrofit2.HttpException
+import java.time.LocalDate
 import java.util.Locale
 import java.util.UUID
 
@@ -145,7 +148,9 @@ object GoalStore {
      * Drain queued goal / habit / log writes, then pull `GET /goals` and
      * `GET /habits/me` into the cache. Rows with a pending local mutation are
      * left alone; cached goals the server no longer has (and that aren't
-     * pending) are removed with their habits.
+     * pending) are removed — their habits stay (Goals PRD 2.0 §1.5: they
+     * become orphans, never silently purged). Habit logs since 120 days ago
+     * are restored from `GET /habits/logs` (404 until the backend deploys).
      */
     suspend fun refresh() {
         ensureRegistered()
@@ -155,7 +160,6 @@ object GoalStore {
         runCatching { SyncManager.drain(SyncDomain.HABITS) }
         runCatching { SyncManager.drain(SyncDomain.HABIT_LOGS) }
 
-        var goalsAuthoritative = false
         val remoteGoals = runCatching { ApiClient.goalApi.list() }
             .onFailure { Log.i(TAG, "goal list failed — using cache (${it.javaClass.simpleName})") }
             .getOrNull()
@@ -169,12 +173,11 @@ object GoalStore {
                 DatabaseManager.goalsCached()
                     .filter { it.id.lowercase(Locale.US) !in remoteIds && it.id.lowercase(Locale.US) !in pending }
                     .forEach { stale ->
-                        runCatching { DatabaseManager.deleteGoalCascade(stale.id) }
+                        runCatching { DatabaseManager.deleteGoalLocal(stale.id) }
                         GoalReminderScheduler.cancel(stale.id)
                     }
                 goals().forEach { GoalReminderScheduler.sync(it) }
             }
-            goalsAuthoritative = true
         }
 
         runCatching { ApiClient.goalApi.entries() }.onSuccess { remote ->
@@ -187,11 +190,39 @@ object GoalStore {
                 remote.forEach { habit ->
                     if (habit.id.lowercase(Locale.US) !in pending) runCatching { DatabaseManager.upsertHabitFull(habit.normalized()) }
                 }
-                // Guarded on a successful goal pull so a failed list() can't make every habit look orphaned.
-                if (goalsAuthoritative) runCatching { DatabaseManager.purgeOrphanedHabits() }
             }
         }
+        restoreHabitLogs()
         notifyChanged()
+        HabitReminderScheduler.reschedule()
+    }
+
+    /**
+     * `GET /habits/logs?since=` → local logs, one per habit per day: a day
+     * that already has a local log, or whose un-check DELETE is still queued,
+     * is left alone. Failures (404 before the backend deploys) are ignored.
+     */
+    private suspend fun restoreHabitLogs() {
+        val since = GoalDay.today().minusDays(LOG_RESTORE_DAYS)
+        val remote = runCatching { ApiClient.goalApi.habitLogs(GoalDay.key(since)) }.getOrNull() ?: return
+        withContext(Dispatchers.IO) {
+            val pendingDeletes = runCatching { DatabaseManager.pendingSyncEntries(SyncDomain.HABIT_LOGS.wireName) }.getOrDefault(emptyList())
+                .filter { it.action == ACTION_DELETE }.mapTo(HashSet()) { it.entityId.lowercase(Locale.US) }
+            val existing = runCatching {
+                DatabaseManager.habitLogsBetween(GoalDay.startOfDayMillis(since), Long.MAX_VALUE)
+            }.getOrDefault(emptyMap())
+            val haveDays = existing.flatMapTo(HashSet()) { (habitId, logs) ->
+                logs.map { HabitSchedule.idempotencyKey(habitId, GoalDay.localDate(it.completedAt)) }
+            }
+            for (log in remote) {
+                val habitId = log.habitId.lowercase(Locale.US)
+                if (habitId.isEmpty()) continue
+                val key = HabitSchedule.idempotencyKey(habitId, GoalDay.localDate(log.completedAt))
+                if (key in haveDays || key in pendingDeletes) continue
+                haveDays.add(key)
+                runCatching { DatabaseManager.insertHabitLog(log.copy(id = log.id.lowercase(Locale.US), habitId = habitId)) }
+            }
+        }
     }
 
     /** iOS `GoalDetailViewModel.refreshFromServer`: goal, its habits, milestones and each habit's streak. */
@@ -255,8 +286,10 @@ object GoalStore {
 
     /**
      * iOS `GoalCreationViewModel.save`: lowercase ids so the local row matches
-     * the Guid the server echoes back, stamp each habit with the goal id,
+     * the Guid the server echoes back, stamp each new habit with the goal id,
      * write + queue everything synchronously, then send without waiting.
+     * Habit ids are kept (they're client-minted once per draft and already
+     * referenced by the goal's `supportingHabits` links).
      *
      * `CreateGoalRequest` has no `currentValue`, so a non-zero starting value
      * is sent as a follow-up `PUT /goals/{id}/progress` (same queue row).
@@ -275,7 +308,7 @@ object GoalStore {
         )
         val storedHabits = habits.mapIndexed { index, habit ->
             habit.copy(
-                id = UUID.randomUUID().toString().lowercase(Locale.US),
+                id = habit.id.ifBlank { UUID.randomUUID().toString() }.lowercase(Locale.US),
                 goalId = stored.id,
                 userId = habit.userId.ifBlank { uid },
                 sortOrder = if (habit.sortOrder == 0) index else habit.sortOrder,
@@ -294,6 +327,47 @@ object GoalStore {
         storedHabits.forEach { habit ->
             commit(SyncDomain.HABITS, ACTION_CREATE, habit.id, gson.toJson(habit)) { ApiClient.goalApi.createHabit(habit) }
         }
+        HabitReminderScheduler.reschedule()
+    }
+
+    /**
+     * New supporting-habit rows (Manage Habits' add flow). Ids are the
+     * drafts' client-minted ids, so a retried save upserts the same rows and
+     * `POST /habits` is idempotent on the id server-side.
+     */
+    suspend fun createHabits(habits: List<Habit>) {
+        if (habits.isEmpty()) return
+        ensureRegistered()
+        val now = System.currentTimeMillis()
+        val uid = userId
+        val stored = habits.map {
+            it.copy(id = it.id.lowercase(Locale.US), goalId = it.goalId?.lowercase(Locale.US), userId = it.userId.ifBlank { uid },
+                createdAt = now, updatedAt = now)
+        }
+        withContext(Dispatchers.IO) { stored.forEach { DatabaseManager.upsertHabitFull(it) } }
+        notifyChanged()
+        stored.forEach { habit ->
+            commit(SyncDomain.HABITS, ACTION_CREATE, habit.id, gson.toJson(habit)) { ApiClient.goalApi.createHabit(habit) }
+        }
+    }
+
+    /**
+     * Removes an unlinked habit (Manage → Unlinked habits): the row, its
+     * logs and streak locally, then `DELETE /habits/{id}` (which deletes its
+     * logs server-side). Only offered for orphans — linked habits are
+     * removed from a goal instead.
+     */
+    suspend fun deleteHabit(habitId: String) {
+        ensureRegistered()
+        val id = habitId.lowercase(Locale.US)
+        val habit = habit(id)
+        withContext(Dispatchers.IO) {
+            DatabaseManager.deleteHabitCascade(id)
+            DatabaseManager.cancelPendingEntries(SyncDomain.HABITS.wireName, id)
+        }
+        notifyChanged()
+        HabitReminderScheduler.reschedule()
+        commit(SyncDomain.HABITS, ACTION_DELETE, id, habit?.let { gson.toJson(it) } ?: "") { ApiClient.goalApi.deleteHabit(id) }
     }
 
     private suspend fun sendGoalCreate(goal: Goal) {
@@ -323,6 +397,8 @@ object GoalStore {
         withContext(Dispatchers.IO) { DatabaseManager.upsertGoalFull(stored) }
         notifyChanged()
         GoalReminderScheduler.sync(stored)
+        // Links, statuses and titles all feed the habit reminder window.
+        HabitReminderScheduler.reschedule()
         val payload = stored
         commit(SyncDomain.GOALS, ACTION_UPDATE, payload.id, gson.toJson(payload)) { ApiClient.goalApi.update(payload.id, payload) }
     }
@@ -333,7 +409,12 @@ object GoalStore {
         update(updated)
     }
 
-    /** Pinning replaces the current pin; unpinning never deletes (PRD 8.3). The server unpins the others on PUT. */
+    /**
+     * Goals PRD 2.0 HOME-GOAL-01: any number of goals can be pinned; pinning
+     * never unpins another goal and unpinning never deletes. (Servers older
+     * than the 2.0 backend still unpin siblings on PUT — the next refresh
+     * reflects that until it deploys.)
+     */
     suspend fun setPinned(goal: Goal, pinned: Boolean) {
         ensureRegistered()
         withContext(Dispatchers.IO) { DatabaseManager.setGoalPinnedLocal(goal.id, pinned) }
@@ -343,7 +424,10 @@ object GoalStore {
         commit(SyncDomain.GOALS, ACTION_UPDATE, updated.id, gson.toJson(updated)) { ApiClient.goalApi.update(updated.id, updated) }
     }
 
-    /** The goal on Home's My Goals (PRD §8). */
+    /** Every pinned goal Home's My Goals shows (Active or Paused), newest first. */
+    fun pinnedGoals(): List<Goal> = goals().filter { it.isPinned && (it.status == GoalStatus.Active || it.status == GoalStatus.Paused) }
+
+    /** Any pinned goal (setup defaults "Pin to My Goals" on when there is none). */
     fun pinnedGoal(): Goal? = goals().firstOrNull { it.isPinned && it.status != GoalStatus.Archived }
 
     // MARK: - Entries (Goals PRD check-ins)
@@ -385,61 +469,88 @@ object GoalStore {
     // MARK: - Delete
 
     /**
-     * iOS `GoalDetailViewModel.deleteGoal`: cascade to the goal's habits
-     * (streaks + logs) so Home stops listing them, queue one DELETE per
-     * habit and one for the goal. Habits are re-read from the DB, not the
-     * screen state, so a fast tap can't race the detail fetch.
+     * Deletes the goal only (Goals PRD 2.0 §1.5). Its habits lose this
+     * goal's link; any habit left with no link becomes an orphan with its
+     * history intact (Manage → Unlinked habits). Habit reminders are
+     * rescheduled so an orphan stops reminding.
      */
     suspend fun delete(goalId: String) {
         ensureRegistered()
         val id = goalId.lowercase(Locale.US)
         val goal = goal(id)
-        val removedHabits = withContext(Dispatchers.IO) { DatabaseManager.deleteGoalCascade(id) }
+        withContext(Dispatchers.IO) { DatabaseManager.deleteGoalLocal(id) }
         notifyChanged()
-        removedHabits.forEach { habit ->
-            DatabaseManager.cancelPendingEntries(SyncDomain.HABITS.wireName, habit.id)
-            commit(SyncDomain.HABITS, ACTION_DELETE, habit.id, gson.toJson(habit)) { ApiClient.goalApi.deleteHabit(habit.id) }
-        }
         DatabaseManager.cancelPendingEntries(SyncDomain.GOALS.wireName, id)
         GoalReminderScheduler.cancel(id)
+        HabitReminderScheduler.reschedule()
         commit(SyncDomain.GOALS, ACTION_DELETE, id, goal?.let { gson.toJson(it) } ?: "") { ApiClient.goalApi.delete(id) }
     }
 
     // MARK: - Habit logs
 
+    /** The local log recorded for [habitId] on [day], or null. */
+    fun habitLog(habitId: String, day: LocalDate = GoalDay.today()): HabitLog? =
+        runCatching { DatabaseManager.habitLogOn(habitId, GoalDay.startOfDayMillis(day)) }.getOrNull()
+
     /**
-     * iOS `HomeViewModel.completeHabit` / `uncompleteHabit`. [completed]
-     * true: today's log + advanced streak locally, queued
-     * `POST /habits/{id}/log`. false: drop today's log, roll the streak back
-     * and cancel the queued POST if it hasn't shipped (the server has no
-     * DELETE for habit logs). Returns the streak now on record.
+     * One completion record per habit per local day (contract §1.3).
+     * [completed] true inserts a log keyed `"<habitId>:<yyyy-MM-dd>"` — a
+     * no-op when that day already has one — and queues
+     * `POST /habits/{id}/log` (the server de-dupes on the key). false deletes
+     * the day's local logs, drops a not-yet-sent POST, and queues
+     * `DELETE /habits/{id}/logs/{day}` (404 before the backend deploys is
+     * treated as done). Streaks are computed from logs, so nothing else is
+     * written. Returns whether the habit is now completed that day.
      */
-    suspend fun logHabit(habitId: String, completed: Boolean): Streak {
+    suspend fun logHabit(
+        habitId: String,
+        completed: Boolean,
+        type: CompletionType = CompletionType.Manual,
+        day: LocalDate = GoalDay.today()
+    ): Boolean {
         ensureRegistered()
         val id = habitId.lowercase(Locale.US)
-        val uid = userId
-        val prior = streak(id) ?: Streak(habitId = id, userId = uid)
+        val key = HabitSchedule.idempotencyKey(id, day)
+        val start = GoalDay.startOfDayMillis(day)
+        val end = GoalDay.startOfDayMillis(day.plusDays(1))
         if (completed) {
-            if (isCompletedToday(id)) return prior
-            val log = HabitLog(id = UUID.randomUUID().toString().lowercase(Locale.US), habitId = id, userId = uid, completedAt = System.currentTimeMillis())
-            val advanced = advanceHabitStreak(prior, id, uid, log.completedAt)
-            withContext(Dispatchers.IO) {
-                DatabaseManager.insertHabitLog(log)
-                DatabaseManager.upsertStreakFull(advanced)
-            }
+            if (habitLog(id, day) != null) return true
+            val now = System.currentTimeMillis()
+            val stamp = if (now in start until end) now else start + 12 * 3_600_000L
+            val log = HabitLog(
+                id = UUID.randomUUID().toString().lowercase(Locale.US), habitId = id, userId = userId,
+                completedAt = stamp, completionType = type, idempotencyKey = key, deviceSource = "Android"
+            )
+            withContext(Dispatchers.IO) { DatabaseManager.insertHabitLog(log) }
             notifyChanged()
+            HabitReminderScheduler.reschedule()
             commit(SyncDomain.HABIT_LOGS, ACTION_CREATE, log.id, gson.toJson(log)) { ApiClient.goalApi.logHabit(id, log) }
-            return advanced
+            return true
         }
-        val todayLog = runCatching { DatabaseManager.habitLogOn(id) }.getOrNull() ?: return prior
-        val restored = rollBackHabitStreak(prior)
-        withContext(Dispatchers.IO) {
-            DatabaseManager.deleteHabitLogById(todayLog.id)
-            DatabaseManager.upsertStreakFull(restored)
-            DatabaseManager.cancelPendingEntries(SyncDomain.HABIT_LOGS.wireName, todayLog.id)
+        val removed = withContext(Dispatchers.IO) {
+            val ids = DatabaseManager.deleteHabitLogsBetween(id, start, end)
+            ids.forEach { DatabaseManager.cancelPendingEntries(SyncDomain.HABIT_LOGS.wireName, it) }
+            ids
         }
+        if (removed.isEmpty()) return false
         notifyChanged()
-        return restored
+        HabitReminderScheduler.reschedule()
+        val payload = gson.toJson(mapOf("habitId" to id, "day" to GoalDay.key(day), "idempotencyKey" to key))
+        commit(SyncDomain.HABIT_LOGS, ACTION_DELETE, key, payload) { deleteRemoteLogs(key) }
+        return false
+    }
+
+    /** `DELETE /habits/{id}/logs/{day}` for a `"<habitId>:<yyyy-MM-dd>"` key; 404 (endpoint not deployed yet) counts as done. */
+    private suspend fun deleteRemoteLogs(key: String) {
+        val habitId = key.substringBeforeLast(':')
+        val day = key.substringAfterLast(':')
+        try {
+            ApiClient.goalApi.deleteHabitLogs(habitId, day)
+        } catch (e: HttpException) {
+            if (e.code() != 404) throw e
+        } catch (e: ApiError.NotFound) {
+            // Not deployed yet — nothing to delete server-side that we can reach.
+        }
     }
 
     // MARK: - Milestones (Android extra — iOS milestones are read-only)
@@ -563,11 +674,21 @@ object GoalStore {
         }
     }
 
-    /** iOS `drainHabitLogs`: the endpoint is per habit, so the habit id comes from the decoded payload. */
+    /**
+     * iOS `drainHabitLogs`: the endpoint is per habit, so the habit id comes
+     * from the decoded payload. A delete row's entity id is the
+     * `"<habitId>:<yyyy-MM-dd>"` key of the day being un-checked.
+     */
     private suspend fun drainHabitLogs() {
         SyncManager.drainQueue(SyncDomain.HABIT_LOGS) { entry ->
+            if (entry.action == ACTION_DELETE) {
+                deleteRemoteLogs(entry.entityId)
+                return@drainQueue
+            }
             val log = SyncManager.decodePayload<HabitLog>(entry.payload) ?: throw ApiError.NotFound
-            ApiClient.goalApi.logHabit(log.habitId, log)
+            val keyed = if (log.idempotencyKey.isNullOrBlank())
+                log.copy(idempotencyKey = HabitSchedule.idempotencyKey(log.habitId, GoalDay.localDate(log.completedAt))) else log
+            ApiClient.goalApi.logHabit(keyed.habitId, keyed)
         }
     }
 
@@ -575,6 +696,8 @@ object GoalStore {
     private fun Habit.normalized(): Habit = copy(id = id.lowercase(Locale.US), goalId = goalId?.lowercase(Locale.US))
 
     private fun notifyChanged() { _changes.tryEmit(Unit) }
+
+    private const val LOG_RESTORE_DAYS = 120L
 
     /** Local day start helper for screens (keeps `ProgramDates` out of the UI). */
     fun startOfDay(millis: Long): Long = ProgramDates.startOfDay(millis)

@@ -40,7 +40,6 @@ import com.fitnesslink.fit.goals.GoalReminderScheduler
 import com.fitnesslink.fit.goals.GoalStore
 import com.fitnesslink.fit.goals.LocalGoalDataSource
 import com.fitnesslink.fit.model.Goal
-import com.fitnesslink.fit.model.GoalStatus
 import com.fitnesslink.fit.ui.goals.GoalSummaryCard
 import com.fitnesslink.fit.ui.goals.goalSecondaryText
 import com.fitnesslink.fit.ui.goals.goalSurface
@@ -49,15 +48,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Home's My Goals section (iOS `MyGoalsSection`, Goals PRD §8): one pinned
- * goal, a prompt to pin one, or a prompt to create the first goal. Named
+ * Home's My Goals section (iOS `MyGoalsSection`, Goals PRD 2.0 HOME-GOAL-01):
+ * every pinned Active / Paused goal, a prompt to pin one, or a prompt to
+ * create the first goal. Named
  * "My Goals" — distinct from "My Program".
  */
 @Composable
 fun MyGoalsSection(onCreate: () -> Unit, onNavigate: (String) -> Unit) {
     val context = LocalContext.current
-    var pinned by remember { mutableStateOf<Goal?>(null) }
-    var progress by remember { mutableStateOf<GoalProgress?>(null) }
+    var pinned by remember { mutableStateOf<List<Goal>>(emptyList()) }
+    var progress by remember { mutableStateOf<Map<String, GoalProgress>>(emptyMap()) }
     var hasGoals by remember { mutableStateOf(false) }
     var tick by remember { mutableIntStateOf(0) }
 
@@ -77,8 +77,10 @@ fun MyGoalsSection(onCreate: () -> Unit, onNavigate: (String) -> Unit) {
     LaunchedEffect(tick) {
         val result = withContext(Dispatchers.IO) {
             val goals = GoalStore.goals()
-            val pin = goals.firstOrNull { it.isPinned && it.status != GoalStatus.Archived && it.status != GoalStatus.Completed }
-            Triple(goals.isNotEmpty(), pin, pin?.let { GoalProgressEngine.progress(it, LocalGoalDataSource()) })
+            // Goals PRD 2.0 HOME-GOAL-01: every pinned goal that is Active or Paused.
+            val pins = GoalStore.pinnedGoals()
+            val data = LocalGoalDataSource()
+            Triple(goals.isNotEmpty(), pins, pins.associate { it.id to GoalProgressEngine.progress(it, data) })
         }
         hasGoals = result.first
         pinned = result.second
@@ -94,9 +96,10 @@ fun MyGoalsSection(onCreate: () -> Unit, onNavigate: (String) -> Unit) {
                     modifier = Modifier.clickable { onNavigate("goals") })
             }
         }
-        val goal = pinned
-        if (goal != null) {
-            GoalSummaryCard(goal, progress, showsAction = true, onClick = { onNavigate("goalDetail/${goal.id}") })
+        if (pinned.isNotEmpty()) {
+            pinned.forEach { goal ->
+                GoalSummaryCard(goal, progress[goal.id], showsAction = true, onClick = { onNavigate("goalDetail/${goal.id}") })
+            }
         } else {
             Row(
                 verticalAlignment = Alignment.CenterVertically,

@@ -81,7 +81,11 @@ import com.fitnesslink.fit.goals.GoalProgress
 import com.fitnesslink.fit.goals.GoalProgressEngine
 import com.fitnesslink.fit.goals.GoalReminderScheduler
 import com.fitnesslink.fit.goals.GoalStore
+import com.fitnesslink.fit.goals.LinkedHabitRow
 import com.fitnesslink.fit.goals.LocalGoalDataSource
+import com.fitnesslink.fit.goals.SupportingHabitStore
+import com.fitnesslink.fit.model.HabitSchedule
+import com.fitnesslink.fit.model.WeekdayPreset
 import com.fitnesslink.fit.goals.deadlineText
 import com.fitnesslink.fit.goals.phase
 import com.fitnesslink.fit.model.GoalActivity
@@ -124,6 +128,7 @@ fun TypedGoalDetailScreen(goalId: String, onBack: () -> Unit, onNavigate: (Strin
     var tick by remember { mutableIntStateOf(0) }
     var sheet by remember { mutableStateOf<DetailSheet?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var habitRows by remember { mutableStateOf<List<LinkedHabitRow>>(emptyList()) }
 
     LaunchedEffect(Unit) { GoalReminderScheduler.attach(context) }
     LaunchedEffect(Unit) { GoalStore.changes.collect { tick++ } }
@@ -134,12 +139,14 @@ fun TypedGoalDetailScreen(goalId: String, onBack: () -> Unit, onNavigate: (Strin
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(goalId, tick) {
-        val (fresh, computed) = withContext(Dispatchers.IO) {
+        val (fresh, computed, rows) = withContext(Dispatchers.IO) {
             val g = GoalStore.goal(goalId)
-            g to g?.let { GoalProgressEngine.progress(it, LocalGoalDataSource()) }
+            val habits = runCatching { SupportingHabitStore.rowsForGoal(goalId) }.getOrDefault(emptyList())
+            Triple(g, g?.let { GoalProgressEngine.progress(it, LocalGoalDataSource()) }, habits)
         }
         goal = fresh
         progress = computed
+        habitRows = rows
     }
 
     val current = goal
@@ -194,13 +201,25 @@ fun TypedGoalDetailScreen(goalId: String, onBack: () -> Unit, onNavigate: (Strin
                 if (p.notes.isNotEmpty() || current.settings.recommendationBasis != null) NotesCard(current, p)
                 if (p.recent.isNotEmpty()) RecentCard(p) { entry -> scope.launch { GoalStore.deleteEntry(entry) } }
             }
+            // Goals PRD 2.0 §7.5: below Recent Entries.
+            SupportingHabitsCard(
+                rows = habitRows,
+                onManage = { onNavigate(AppRoute.ManageHabits.createRoute(current.id)) },
+                onAdd = { onNavigate(AppRoute.ManageHabits.createRoute(current.id, add = true)) },
+                onOpen = { onNavigate(AppRoute.HabitDetail.createRoute(it)) },
+                onToggle = { row -> scope.launch { SupportingHabitStore.setCompleted(row.habit.id, !row.completedToday); tick++ } }
+            )
             Spacer(Modifier.height(12.dp))
         }
     }
 
     when (val s = sheet) {
         null -> Unit
-        is DetailSheet.Edit -> current?.let { GoalEditSheet(it, s.focusDeadline, onDismiss = { sheet = null }) { updated -> scope.launch { GoalStore.update(updated, it) } } }
+        is DetailSheet.Edit -> current?.let {
+            GoalEditSheet(it, s.focusDeadline, onDismiss = { sheet = null },
+                onManageHabits = { sheet = null; onNavigate(AppRoute.ManageHabits.createRoute(it.id)) }
+            ) { updated -> scope.launch { GoalStore.update(updated, it) } }
+        }
         is DetailSheet.CheckIn -> current?.let { GoalCheckInSheet(it, s.activityKey, onDismiss = { sheet = null }) }
         is DetailSheet.Amount -> current?.let { GoalAmountSheet(it, s.unit, onDismiss = { sheet = null }) }
         DetailSheet.Sleep -> current?.let { GoalSleepLogSheet(it, onDismiss = { sheet = null }) }
@@ -211,7 +230,7 @@ fun TypedGoalDetailScreen(goalId: String, onBack: () -> Unit, onNavigate: (Strin
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text("Delete this goal?") },
-            text = { Text("Your logged weights, workouts, food and water stay in the app. Check-ins for this goal are removed.") },
+            text = { Text("Your logged weights, workouts, food and water stay in the app. Check-ins for this goal are removed. Its supporting habits and their history are kept.") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false
@@ -475,6 +494,46 @@ private fun RecentCard(progress: GoalProgress, onDelete: (GoalEntry) -> Unit) {
     }
 }
 
+/** "SUPPORTING HABITS (N)" with a Manage Habits action; an Add button when empty. */
+@Composable
+private fun SupportingHabitsCard(
+    rows: List<LinkedHabitRow>,
+    onManage: () -> Unit,
+    onAdd: () -> Unit,
+    onOpen: (String) -> Unit,
+    onToggle: (LinkedHabitRow) -> Unit
+) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(goalSurface()).padding(16.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("SUPPORTING HABITS (${rows.size})", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = goalSecondaryText(),
+                modifier = Modifier.weight(1f))
+            if (rows.isNotEmpty()) GoalLinkButton("Manage Habits", onManage)
+        }
+        if (rows.isEmpty()) {
+            Text("Add habits that help you reach this goal.", fontSize = 13.sp, color = goalSecondaryText())
+            GoalSmallButton("Add Supporting Habit", onAdd)
+        } else {
+            rows.forEach { row ->
+                SupportingHabitRow(
+                    title = row.habit.title,
+                    catalogKey = row.link.catalogKey,
+                    habitType = row.habit.habitType,
+                    summary = HabitSchedule.linkSummary(row.link),
+                    streak = row.streak,
+                    scheduledToday = row.scheduledToday,
+                    completedToday = row.completedToday,
+                    autoCompleted = row.autoCompleted,
+                    onToggle = { onToggle(row) },
+                    onTap = { onOpen(row.habit.id) }
+                )
+            }
+        }
+    }
+}
+
 // MARK: - Sheets
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -611,7 +670,7 @@ fun GoalWaterSheet(onDismiss: () -> Unit) {
 
 /** Edit name, target, deadline, weekly frequency, and reminders. History is never rewritten; a target change is kept in the target history. */
 @Composable
-fun GoalEditSheet(goal: Goal, focusDeadline: Boolean, onDismiss: () -> Unit, onSave: (Goal) -> Unit) {
+fun GoalEditSheet(goal: Goal, focusDeadline: Boolean, onDismiss: () -> Unit, onManageHabits: (() -> Unit)? = null, onSave: (Goal) -> Unit) {
     val subtype = goal.subtype
     var title by remember { mutableStateOf(goal.title) }
     var targetText by remember { mutableStateOf(goal.targetValue?.let { GoalSetupViewModel.plain(it) } ?: "") }
@@ -625,13 +684,20 @@ fun GoalEditSheet(goal: Goal, focusDeadline: Boolean, onDismiss: () -> Unit, onS
     val reminder = goal.settings.reminder
     var reminderOn by remember { mutableStateOf(reminder?.enabled ?: false) }
     var reminderTime by remember { mutableStateOf(LocalTime.of(reminder?.hour ?: 19, reminder?.minute ?: 0)) }
+    // GOAL-REM-01: the reminder's own schedule (legacy reminders carried the goal's scheduled days).
+    val initialReminderDays = if (reminder != null) reminder.weekdays else goal.settings.weekdays
+    var reminderPreset by remember { mutableStateOf(HabitSchedule.presetFor(initialReminderDays)) }
+    var reminderCustomDays by remember {
+        mutableStateOf(if (reminderPreset == WeekdayPreset.CUSTOM) HabitSchedule.normalizeWeekdays(initialReminderDays) else emptyList())
+    }
+    val reminderValid = HabitSchedule.isValidReminderSchedule(reminderOn, reminderPreset, reminderCustomDays)
 
     val editsTarget = subtype in setOf(GoalSubtype.LoseWeight, GoalSubtype.ImproveLift, GoalSubtype.PersonalRecord, GoalSubtype.RepsAtWeight,
         GoalSubtype.TrainingVolume, GoalSubtype.RecoveryMetric, GoalSubtype.Hydration, GoalSubtype.CustomGoal, GoalSubtype.HealthyHabit)
     val editsFrequency = subtype != null && subtype.isFrequencyGoal && subtype != GoalSubtype.CustomRoutine && goal.frequency == GoalFrequency.Weekly
     val startDay = GoalDay.localDate(goal.startDate)
 
-    GoalSheet(if (focusDeadline) "Extend Deadline" else "Edit Goal", onDismiss, confirmEnabled = title.isNotBlank(), onConfirm = {
+    GoalSheet(if (focusDeadline) "Extend Deadline" else "Edit Goal", onDismiss, confirmEnabled = title.isNotBlank() && reminderValid, onConfirm = {
         var updated = goal.copy(title = title.trim())
         val value = targetText.toDoubleOrNull()
         if (editsTarget && value != null && value > 0) updated = updated.copy(targetValue = value)
@@ -642,7 +708,8 @@ fun GoalEditSheet(goal: Goal, focusDeadline: Boolean, onDismiss: () -> Unit, onS
             updated = updated.copy(targetValue = (updated.frequencyTarget ?: 1).toDouble())
         }
         val settings = updated.settings
-        updated = updated.withSettings(settings.copy(reminder = GoalReminder(reminderOn, reminderTime.hour, reminderTime.minute, settings.weekdays)))
+        val reminderDays = HabitSchedule.goalReminderWeekdays(reminderPreset, reminderCustomDays)
+        updated = updated.withSettings(settings.copy(reminder = GoalReminder(reminderOn, reminderTime.hour, reminderTime.minute, reminderDays)))
         onSave(updated)
         onDismiss()
     }) {
@@ -662,7 +729,25 @@ fun GoalEditSheet(goal: Goal, focusDeadline: Boolean, onDismiss: () -> Unit, onS
         if (hasDeadline) GoalDateRow("Deadline", deadline, { deadline = it }, min = startDay)
         Text("REMINDERS", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = goalSecondaryText())
         GoalToggle("Remind me", reminderOn, { reminderOn = it })
-        if (reminderOn) GoalTimeRow("Time", reminderTime) { reminderTime = it }
+        if (reminderOn) {
+            GoalReminderScheduleEditor(
+                preset = reminderPreset,
+                customDays = reminderCustomDays,
+                time = reminderTime,
+                onPreset = { p ->
+                    reminderPreset = p
+                    if (p == WeekdayPreset.CUSTOM && reminderCustomDays.isEmpty()) {
+                        reminderCustomDays = goal.settings.weekdays?.takeIf { it.isNotEmpty() }?.sorted() ?: HabitSchedule.MON_FRI
+                    }
+                },
+                onToggleDay = { d -> reminderCustomDays = if (d in reminderCustomDays) reminderCustomDays - d else (reminderCustomDays + d).sorted() },
+                onTime = { reminderTime = it }
+            )
+        }
+        if (onManageHabits != null) {
+            Text("SUPPORTING HABITS", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = goalSecondaryText())
+            GoalLinkButton("Manage Habits", onManageHabits)
+        }
         Text("Editing keeps your history. Past entries aren't changed.", fontSize = 12.sp, color = goalSecondaryText())
     }
 }

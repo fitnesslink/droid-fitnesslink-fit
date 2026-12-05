@@ -12,6 +12,7 @@ import com.fitnesslink.fit.goals.GoalSetRecord
 import com.fitnesslink.fit.goals.GoalStore
 import com.fitnesslink.fit.goals.LocalGoalDataSource
 import com.fitnesslink.fit.goals.StrengthMetrics
+import com.fitnesslink.fit.goals.SupportingHabitStore
 import com.fitnesslink.fit.health.HealthConnectService
 import com.fitnesslink.fit.model.CustomGoalMetric
 import com.fitnesslink.fit.model.Goal
@@ -26,6 +27,9 @@ import com.fitnesslink.fit.model.GoalSubtype
 import com.fitnesslink.fit.model.GoalTemplate
 import com.fitnesslink.fit.model.GoalTrackingSource
 import com.fitnesslink.fit.model.GoalType
+import com.fitnesslink.fit.model.HabitDraft
+import com.fitnesslink.fit.model.HabitSchedule
+import com.fitnesslink.fit.model.WeekdayPreset
 import com.fitnesslink.fit.model.HydrationGoal
 import com.fitnesslink.fit.model.MacroKey
 import com.fitnesslink.fit.model.NutritionHabit
@@ -77,6 +81,8 @@ interface GoalSetupEnvironment {
     suspend fun overrideNutritionTargets(calories: Int, protein: Double, fat: Double, carbs: Double)
     suspend fun saveHydrationGoal(goal: HydrationGoal)
     suspend fun createGoal(goal: Goal)
+    /** Goals PRD 2.0: the goal plus its supporting habits (links in config, new habit rows). */
+    suspend fun createGoal(goal: Goal, habits: List<HabitDraft>) = createGoal(goal)
 }
 
 /** Production environment over the local cache and stores. */
@@ -103,6 +109,7 @@ object LocalGoalSetupEnvironment : GoalSetupEnvironment {
         runCatching { DatabaseManager.saveHydrationGoal(goal) }
     }
     override suspend fun createGoal(goal: Goal) = GoalStore.create(goal)
+    override suspend fun createGoal(goal: Goal, habits: List<HabitDraft>) = SupportingHabitStore.createGoal(goal, habits)
 }
 
 /**
@@ -126,6 +133,9 @@ class GoalSetupViewModel(
         FREQUENCY("How often?"),
         TIME_FRAME("Choose a time frame"),
         TRACKING("Tracking & reminders"),
+        /** Goals PRD 2.0 GSP-01: optional supporting habits, then one configure page per selected habit. */
+        SUPPORTING_HABITS("Add supporting habits"),
+        CONFIGURE_HABIT("Configure habit"),
         REVIEW("Review your goal"),
         CONFIRMATION("Goal created")
     }
@@ -203,6 +213,12 @@ class GoalSetupViewModel(
     var trackingSource by mutableStateOf(GoalTrackingSource.Manual)
     var reminderEnabled by mutableStateOf(false)
     var reminderTime by mutableStateOf(LocalTime.of(19, 0))
+    /** GOAL-REM-01: reminder schedule chips, independent of the goal's own frequency. */
+    var reminderPreset by mutableStateOf(WeekdayPreset.DAILY)
+    val reminderCustomDays = mutableStateListOf<Int>()
+    private var reminderScheduleTouched = false
+    /** Supporting habits chosen on the Supporting Habits step (GSP-01). */
+    val habitPicker = SupportingHabitPicker(category)
     var startDate by mutableStateOf(today)
     var selectedWeeks by mutableStateOf<Int?>(null)
     var useCustomDate by mutableStateOf(false)
@@ -214,6 +230,9 @@ class GoalSetupViewModel(
     var errorMessage by mutableStateOf<String?>(null)
         private set
     var createdGoal by mutableStateOf<Goal?>(null)
+        private set
+    /** Supporting habits saved with [createdGoal] (confirmation: "2 supporting habits added"). */
+    var createdHabitTitles by mutableStateOf<List<String>>(emptyList())
         private set
     /** Set when the flow was opened from a category entry point. */
     var fixedCategory = false
@@ -269,6 +288,8 @@ class GoalSetupViewModel(
             }
             list.add(Step.TIME_FRAME)
             if (Step.TRACKING !in list) list.add(Step.TRACKING)
+            list.add(Step.SUPPORTING_HABITS)
+            repeat(habitPicker.drafts.size) { list.add(Step.CONFIGURE_HABIT) }
             list += listOf(Step.REVIEW, Step.CONFIRMATION)
             return list
         }
@@ -279,6 +300,8 @@ class GoalSetupViewModel(
     fun select(category: GoalType) {
         if (this.category == category) return
         this.category = category
+        habitPicker.category = category
+        habitPicker.reset()
         subtype = if (category == GoalType.BodyComposition) GoalSubtype.LoseWeight else null
         subtype?.let { applyDefaults(it) }
     }
@@ -366,7 +389,45 @@ class GoalSetupViewModel(
         }
     }
 
+    /** 0-based index of the habit being configured on a CONFIGURE_HABIT page. */
+    val configureIndex: Int
+        get() = (stepIndex - flowSteps.indexOf(Step.CONFIGURE_HABIT)).coerceIn(0, max(0, habitPicker.drafts.size - 1))
+
+    /** The draft a CONFIGURE_HABIT page edits. */
+    val configuringDraft: HabitDraft? get() = habitPicker.drafts.getOrNull(configureIndex)
+
+    fun updateConfiguringDraft(draft: HabitDraft) = habitPicker.update(configureIndex, draft)
+
+    fun chooseReminderPreset(preset: WeekdayPreset) {
+        reminderScheduleTouched = true
+        reminderPreset = preset
+        if (preset == WeekdayPreset.CUSTOM && reminderCustomDays.isEmpty()) {
+            reminderCustomDays.addAll(if (!flexibleSchedule && weekdays.isNotEmpty()) weekdays.sorted() else HabitSchedule.MON_FRI)
+        }
+    }
+
+    fun toggleReminderDay(day: Int) {
+        reminderScheduleTouched = true
+        if (day in reminderCustomDays) reminderCustomDays.remove(day) else reminderCustomDays.add(day)
+    }
+
+    /** `GoalReminder.weekdays` for the chosen chips (Daily = null). */
+    val reminderWeekdays: List<Int>? get() = HabitSchedule.goalReminderWeekdays(reminderPreset, reminderCustomDays.toList())
+
+    val reminderScheduleValid: Boolean
+        get() = HabitSchedule.isValidReminderSchedule(reminderEnabled, reminderPreset, reminderCustomDays.toList())
+
+    /** "You'll get a reminder Mon – Fri at 7:00 PM." */
+    val reminderCaption: String get() = HabitSchedule.reminderCaption(reminderWeekdays, reminderTime.hour, reminderTime.minute)
+
     private fun onEnter(step: Step) {
+        // The reminder schedule starts from the goal's own scheduled days, until the user changes it.
+        if (step == Step.TRACKING && !reminderScheduleTouched) {
+            val days = if (flexibleSchedule) emptyList() else weekdays.sorted()
+            reminderPreset = HabitSchedule.presetFor(days)
+            reminderCustomDays.clear()
+            if (reminderPreset == WeekdayPreset.CUSTOM) reminderCustomDays.addAll(days)
+        }
         val s = subtype
         if (step == Step.BASELINE && s in setOf(GoalSubtype.ImproveLift, GoalSubtype.PersonalRecord, GoalSubtype.RepsAtWeight) && baselineText.isEmpty()) {
             prefillStrengthBaseline()
@@ -633,7 +694,9 @@ class GoalSetupViewModel(
             Step.TARGET -> targetError == null && targetFilled
             Step.FREQUENCY -> !(subtype == GoalSubtype.CustomRoutine && activities.isEmpty()) && (flexibleSchedule || weekdays.isNotEmpty())
             Step.TIME_FRAME -> targetDate.isAfter(startDate)
-            Step.TRACKING -> trackingError == null
+            Step.TRACKING -> trackingError == null && reminderScheduleValid
+            Step.SUPPORTING_HABITS -> true
+            Step.CONFIGURE_HABIT -> configuringDraft?.weekdays?.isNotEmpty() ?: true
             Step.REVIEW, Step.CONFIRMATION -> true
         }
 
@@ -727,7 +790,7 @@ class GoalSetupViewModel(
         var s = GoalConfig()
         val sortedDays = weekdays.sorted()
         if (reminderEnabled) {
-            s = s.copy(reminder = GoalReminder(true, reminderTime.hour, reminderTime.minute, if (flexibleSchedule) null else sortedDays))
+            s = s.copy(reminder = GoalReminder(true, reminderTime.hour, reminderTime.minute, reminderWeekdays))
         }
         if (!flexibleSchedule) s = s.copy(weekdays = sortedDays)
         if (usePreferredTime) s = s.copy(preferredHour = preferredTime.hour, preferredMinute = preferredTime.minute)
@@ -876,8 +939,10 @@ class GoalSetupViewModel(
                 errorMessage = "Couldn't update your nutrition target. Please try again."
                 return
             }
-            env.createGoal(goal)
+            val habits = habitPicker.drafts.toList()
+            if (habits.isEmpty()) env.createGoal(goal) else env.createGoal(goal, habits)
             createdGoal = goal
+            createdHabitTitles = habits.map { it.title.trim() }
             stepIndex = flowSteps.indexOf(Step.CONFIRMATION).takeIf { it >= 0 } ?: stepIndex
         } finally {
             isSaving = false
@@ -1011,9 +1076,14 @@ class GoalSetupViewModel(
             rows += "Target date" to targetDate.format(dateFormat)
             rows += "Duration" to durationText
             rows += "Tracking" to (goal.trackingSource?.displayName ?: "Manual check-in")
-            rows += "Reminders" to (if (reminderEnabled) reminderTime.format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)) else "Off")
+            rows += "Reminders" to (if (reminderEnabled) {
+                "${HabitSchedule.scheduleLabel(reminderWeekdays)} at ${reminderTime.format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT))}"
+            } else "Off")
             return rows
         }
+
+    /** Review's Supporting Habits section (GSP-02): "<title> · <schedule> · <N reminders> · <Shown on Home>". */
+    val supportingHabitRows: List<String> get() = habitPicker.drafts.map { HabitSchedule.reviewSummary(it) }
 
     companion object {
         /** Ungrouped number for a text field (GoalFormat.number groups thousands, which `toDouble` can't read back). */

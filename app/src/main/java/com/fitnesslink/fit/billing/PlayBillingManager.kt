@@ -65,9 +65,13 @@ import kotlinx.coroutines.withTimeoutOrNull
 object PlayBillingManager : PurchasesUpdatedListener {
     private const val TAG = "PlayBilling"
 
-    /** Fallbacks when `/plans` hasn't answered — reconciled when plans load. */
-    const val MONTHLY_FALLBACK_PRODUCT_ID = "com.fitnesslink.monthly"
-    const val ANNUAL_FALLBACK_PRODUCT_ID = "com.fitnesslink.annual"
+    /**
+     * Fallbacks when `/plans` hasn't answered — reconciled when plans load.
+     * One Play subscription holds both terms as separate base plans.
+     */
+    const val FALLBACK_PRODUCT_ID = "fitnesslink_premium"
+    const val MONTHLY_FALLBACK_BASE_PLAN_ID = "monthly"
+    const val ANNUAL_FALLBACK_BASE_PLAN_ID = "annual"
 
     /** How long the Play purchase sheet may keep the paywall locked before the UI is released. */
     const val PURCHASE_SHEET_TIMEOUT_MS = 120_000L
@@ -99,9 +103,12 @@ object PlayBillingManager : PurchasesUpdatedListener {
     private var connection: CompletableDeferred<BillingClient>? = null
     private var lifecycleHooked = false
 
-    private var productIds: Map<BillingTerm, String> = mapOf(
-        BillingTerm.MONTHLY to MONTHLY_FALLBACK_PRODUCT_ID,
-        BillingTerm.ANNUAL to ANNUAL_FALLBACK_PRODUCT_ID
+    /** Where a term lives in Play: the subscription product and, when it holds several, which base plan. */
+    private data class PlayPlanRef(val productId: String, val basePlanId: String?)
+
+    private var planRefs: Map<BillingTerm, PlayPlanRef> = mapOf(
+        BillingTerm.MONTHLY to PlayPlanRef(FALLBACK_PRODUCT_ID, MONTHLY_FALLBACK_BASE_PLAN_ID),
+        BillingTerm.ANNUAL to PlayPlanRef(FALLBACK_PRODUCT_ID, ANNUAL_FALLBACK_BASE_PLAN_ID)
     )
     private var trialOfferIds: Map<BillingTerm, String> = emptyMap()
     private var productDetailsCache: Map<BillingTerm, ProductDetails> = emptyMap()
@@ -222,9 +229,11 @@ object PlayBillingManager : PurchasesUpdatedListener {
             try {
                 val plans = ApiClient.billingApi.getPlans()
                 val mapped = BillingTerm.entries.mapNotNull { term ->
-                    plans.firstNotNullOfOrNull { it.googleProductId(term) }?.let { term to it }
+                    plans.firstNotNullOfOrNull { plan ->
+                        plan.googleProductId(term)?.let { PlayPlanRef(it, plan.googleBasePlanId(term)) }
+                    }?.let { term to it }
                 }.toMap()
-                if (mapped.isNotEmpty()) productIds = productIds + mapped
+                if (mapped.isNotEmpty()) planRefs = planRefs + mapped
                 trialOfferIds = BillingTerm.entries.mapNotNull { term ->
                     plans.firstNotNullOfOrNull { it.googleTrialOfferId(term) }?.let { term to it }
                 }.toMap()
@@ -242,7 +251,7 @@ object PlayBillingManager : PurchasesUpdatedListener {
                 billing.queryProductDetails(
                     QueryProductDetailsParams.newBuilder()
                         .setProductList(
-                            productIds.values.distinct().map {
+                            planRefs.values.map { it.productId }.distinct().map {
                                 QueryProductDetailsParams.Product.newBuilder()
                                     .setProductId(it)
                                     .setProductType(BillingClient.ProductType.SUBS)
@@ -257,7 +266,7 @@ object PlayBillingManager : PurchasesUpdatedListener {
             }
             val details = result.productDetailsList.orEmpty()
             productDetailsCache = BillingTerm.entries.mapNotNull { term ->
-                val id = productIds[term] ?: return@mapNotNull null
+                val id = planRefs[term]?.productId ?: return@mapNotNull null
                 details.firstOrNull { it.productId == id }?.let { term to it }
             }.toMap()
             rebuildOffers()
@@ -272,21 +281,28 @@ object PlayBillingManager : PurchasesUpdatedListener {
     private fun rebuildOffers() {
         val trialEligible = checkoutContext?.trialEligible
         _offers.value = BillingTerm.entries.mapNotNull { term ->
-            productDetailsCache[term]?.let { offerFor(term, it, trialOfferIds[term], trialEligible) }
+            productDetailsCache[term]?.let { offerFor(term, it, planRefs[term]?.basePlanId, trialOfferIds[term], trialEligible) }
         }
     }
 
-    private fun offerFor(term: BillingTerm, details: ProductDetails, trialOfferId: String?, trialEligible: Boolean?): PlanOffer? {
+    private fun offerFor(
+        term: BillingTerm,
+        details: ProductDetails,
+        basePlanId: String?,
+        trialOfferId: String?,
+        trialEligible: Boolean?
+    ): PlanOffer? {
         val candidates = details.subscriptionOfferDetails.orEmpty().map { o ->
             PlayBillingRules.OfferCandidate(
                 offerId = o.offerId,
                 offerToken = o.offerToken,
                 phases = o.pricingPhases.pricingPhaseList.map {
                     PlayBillingRules.PricingPhase(it.priceAmountMicros, it.formattedPrice, it.billingPeriod)
-                }
+                },
+                basePlanId = o.basePlanId
             )
         }
-        val choice = PlayBillingRules.selectOffer(candidates, trialOfferId, trialEligible) ?: return null
+        val choice = PlayBillingRules.selectOffer(candidates, trialOfferId, trialEligible, basePlanId) ?: return null
         return PlanOffer(
             term = term,
             productId = details.productId,
@@ -575,7 +591,7 @@ object PlayBillingManager : PurchasesUpdatedListener {
         if (result.billingResult.responseCode != BillingClient.BillingResponseCode.OK) {
             throw BillingException.StoreError(result.billingResult.responseCode, result.billingResult.debugMessage)
         }
-        val ours = productIds.values.toSet()
+        val ours = planRefs.values.map { it.productId }.toSet()
         return result.purchasesList.filter { p -> p.products.any { it in ours } }
     }
 

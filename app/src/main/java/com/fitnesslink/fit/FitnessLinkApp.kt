@@ -60,6 +60,9 @@ class FitnessLinkApp : Application() {
         CalendarService.ensureRegistered()
         ProgramEnrollmentService.ensureRegistered()
         GoalStore.ensureRegistered()
+        // Goals PRD 2.0: habit / goal reminders need a context before any store write reschedules them.
+        com.fitnesslink.fit.goals.GoalReminderScheduler.attach(this)
+        com.fitnesslink.fit.goals.HabitReminderScheduler.attach(this)
         BodyTrackingStore.ensureRegistered()
         BodyTrackingStore.attach(this)
         FoodLogStore.ensureRegistered()

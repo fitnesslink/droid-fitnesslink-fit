@@ -341,7 +341,11 @@ data class HabitTodayItem(
     /** Live sensor reading for `PassiveSensor` habits; null when no provider is wired. */
     val currentSensorValue: Double? = null,
     val goalTitle: String? = null,
-    val sortOrder: Int = 0
+    val sortOrder: Int = 0,
+    /** Goals PRD 2.0: the supporting-habit catalog key (row icon), null for custom / legacy habits. */
+    val catalogKey: String? = null,
+    /** Completed today by an Auto log (§3) — shows the check but can't be un-checked. */
+    val isAutoCompleted: Boolean = false
 )
 
 data class DailyProgress(

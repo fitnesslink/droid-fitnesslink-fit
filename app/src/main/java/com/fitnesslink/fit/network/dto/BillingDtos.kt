@@ -52,15 +52,28 @@ data class SubscriptionPlan(
     val isActive: Boolean = true,
     val storeProducts: List<PlanStoreProduct> = emptyList()
 ) {
-    /** The Play product id for a term, or null when the backend hasn't been configured with one. */
-    fun googleProductId(term: BillingTerm): String? = storeProducts.firstOrNull {
-        it.source.equals("Google", ignoreCase = true) && it.term.equals(term.wireValue, ignoreCase = true)
-    }?.storeProductId
+    /**
+     * The Play product id to query for a term, or null when the backend hasn't
+     * been configured with one. For Google the backend sends the subscription
+     * (parent product) id as `storeSubscriptionId` and the base plan id as
+     * `storeProductId`; `storeProductId` is used only when no parent id is set.
+     */
+    fun googleProductId(term: BillingTerm): String? = googleStoreProduct(term)?.let { p ->
+        p.storeSubscriptionId?.takeIf { it.isNotBlank() } ?: p.storeProductId.takeIf { it.isNotBlank() }
+    }
+
+    /** The Play base plan id for a term (`storeProductId`), or null when the backend sends no parent subscription id. */
+    fun googleBasePlanId(term: BillingTerm): String? = googleStoreProduct(term)
+        ?.takeIf { !it.storeSubscriptionId.isNullOrBlank() }
+        ?.storeProductId?.takeIf { it.isNotBlank() }
 
     /** The Play free-trial offer id for a term (`storeOfferId`), or null when none is configured. */
-    fun googleTrialOfferId(term: BillingTerm): String? = storeProducts.firstOrNull {
+    fun googleTrialOfferId(term: BillingTerm): String? =
+        googleStoreProduct(term)?.storeOfferId?.takeIf { it.isNotBlank() }
+
+    private fun googleStoreProduct(term: BillingTerm): PlanStoreProduct? = storeProducts.firstOrNull {
         it.source.equals("Google", ignoreCase = true) && it.term.equals(term.wireValue, ignoreCase = true)
-    }?.storeOfferId?.takeIf { it.isNotBlank() }
+    }
 }
 
 data class PlanStoreProduct(

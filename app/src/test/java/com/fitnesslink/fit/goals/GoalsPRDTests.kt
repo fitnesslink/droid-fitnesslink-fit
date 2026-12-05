@@ -90,7 +90,22 @@ class GoalsPRDTests {
 
     @Test fun loseWeightFlowHasNoTypeStepAndEndsWithReview() {
         val model = GoalSetupViewModel(GoalType.BodyComposition, FakeEnv(), today)
-        assertEquals(listOf(Step.CATEGORY, Step.BASELINE, Step.TARGET, Step.TIME_FRAME, Step.TRACKING, Step.REVIEW, Step.CONFIRMATION), model.flowSteps)
+        // Goals PRD 2.0 GSP-01: the optional Supporting Habits step sits right before Review.
+        assertEquals(listOf(Step.CATEGORY, Step.BASELINE, Step.TARGET, Step.TIME_FRAME, Step.TRACKING, Step.SUPPORTING_HABITS, Step.REVIEW, Step.CONFIRMATION), model.flowSteps)
+    }
+
+    @Test fun eachSelectedSupportingHabitAddsAConfigurePage() {
+        val model = GoalSetupViewModel(GoalType.BodyComposition, FakeEnv(), today)
+        val options = model.habitPicker.options
+        assertEquals(6, options.size)
+        assertTrue(model.habitPicker.drafts.isEmpty()) // nothing pre-selected (HAB-01)
+        model.habitPicker.toggle(options[1])
+        model.habitPicker.toggle(options[0])
+        assertEquals(listOf(options[0].key, options[1].key), model.habitPicker.drafts.map { it.catalogKey })
+        assertEquals(
+            listOf(Step.TRACKING, Step.SUPPORTING_HABITS, Step.CONFIGURE_HABIT, Step.CONFIGURE_HABIT, Step.REVIEW, Step.CONFIRMATION),
+            model.flowSteps.takeLast(6)
+        )
     }
 
     @Test fun recommendationIsAnEstimateFromThePace() {

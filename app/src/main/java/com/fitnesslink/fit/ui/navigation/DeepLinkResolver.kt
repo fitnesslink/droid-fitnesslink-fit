@@ -8,7 +8,7 @@ import com.fitnesslink.fit.ui.profile.TvPairingCode
  *
  * Server deep links are BARE route strings (no scheme):
  *   Calendar producer: "workoutDetail/{id}" or "calendar" (→ Calendar tab)
- *   Goals producer:    "goals" or "goals/{id}" (goal detail)
+ *   Goals producer:    "goals" or "goals/{id}" (goal detail); "habits" (All Habits)
  *   Content producer:  "programDetail/{id}", "movementDetail/{id}", "workoutDetail/{id}"
  *   System broadcasts: deepLink is null (tapping just marks the row read).
  * Legacy user-to-user share rows still exist in prod with a scheme:
@@ -62,6 +62,8 @@ object DeepLinkResolver {
             "goals" ->
                 if (parts.size > 1 && parts[1].isNotEmpty()) AppRoute.GoalDetail.createRoute(parts[1])
                 else AppRoute.Goals.route
+            // Goals PRD 2.0: habit reminders open Today's Habits → All Habits.
+            "habits", "allHabits" -> AppRoute.AllHabits.route
             "programs" -> AppRoute.Programs.route
             "workouts" -> AppRoute.Workouts.route
             // Calendar is a tab, not a pushable screen: MainTabNavigation

@@ -164,7 +164,10 @@ data class GoalReminder(
     val minute: Int = 0,
     /** 1 = Sunday … 7 = Saturday; null/empty = every day. */
     val weekdays: List<Int>? = null
-)
+) {
+    /** Caption under the reminder editor, e.g. "You'll get a reminder Mon – Fri at 7:00 PM." */
+    val caption: String get() = HabitSchedule.reminderCaption(weekdays, hour, minute)
+}
 
 data class GoalMacroTarget(val key: MacroKey = MacroKey.PROTEIN, val grams: Double = 0.0)
 
@@ -226,7 +229,13 @@ data class GoalConfig(
     /** Plain-language basis of the recommended time frame / target. */
     val recommendationBasis: String? = null,
     val recommendationIsPersonalized: Boolean? = null,
-    val completionRule: String? = null
+    val completionRule: String? = null,
+    /**
+     * Goals PRD 2.0 goal ↔ habit associations (contract §1.1). Null = the goal
+     * predates v2 and its links are derived from `habit.goalId`; any v2 write
+     * materializes them here first.
+     */
+    val supportingHabits: List<SupportingHabitLink>? = null
 ) {
     val isFlexibleSchedule: Boolean get() = weekdays.isNullOrEmpty()
 }

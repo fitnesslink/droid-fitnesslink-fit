@@ -33,7 +33,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.fitnesslink.fit.model.HomeDashboard
 import com.fitnesslink.fit.ui.components.HeaderView
+import com.fitnesslink.fit.ui.navigation.AppRoute
 import com.fitnesslink.fit.ui.navigation.AppRouter
+import com.fitnesslink.fit.goals.HabitReminderScheduler
 import com.fitnesslink.fit.ui.programs.MyProgramHomeCard
 import com.fitnesslink.fit.ui.session.ResumeSessionBanner
 import com.fitnesslink.fit.ui.theme.FLPrimary
@@ -102,6 +104,8 @@ fun HomeScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.selectToday()
                 viewModel.hydrateFromCache()
+                // Goals PRD 2.0 §6.2: rebuild the rolling habit-reminder window on foreground.
+                HabitReminderScheduler.reschedule()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -155,7 +159,7 @@ fun HomeScreen(
             // Session agent: "Continue Where You Left Off" (renders nothing without in-progress sessions).
             ResumeSessionBanner(onResume = { entry -> onNavigate(entry.resumeRoute) })
 
-            // My Goals (Goals PRD §8): one pinned goal — replaces the goal-card rail, as on iOS.
+            // My Goals (Goals PRD 2.0 HOME-GOAL-01): every pinned Active / Paused goal.
             MyGoalsSection(onCreate = { onNavigate("goalCreation") }, onNavigate = onNavigate)
 
             if (viewModel.todayHabits.isNotEmpty()) {
@@ -168,7 +172,8 @@ fun HomeScreen(
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                             color = FLPrimary,
-                            modifier = Modifier.clickable { onNavigate("goals") }
+                            // HOME-HAB-02: See All opens All Habits, not the goals list.
+                            modifier = Modifier.clickable { onNavigate(AppRoute.AllHabits.route) }
                         )
                     }
                     viewModel.todayHabits.forEach { habit ->
@@ -176,7 +181,7 @@ fun HomeScreen(
                             habit = habit,
                             onComplete = { viewModel.completeHabit(habit.habitId) },
                             onTap = { onNavigate("habitDetail/${habit.habitId}") },
-                            onUncomplete = { viewModel.uncompleteHabit(habit.habitId) }
+                            onUncomplete = if (habit.isAutoCompleted) null else ({ viewModel.uncompleteHabit(habit.habitId) })
                         )
                     }
                     DailySummaryFooter(progress = viewModel.dailyProgress)

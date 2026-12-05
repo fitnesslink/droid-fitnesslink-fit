@@ -37,7 +37,7 @@ interface GoalApi {
     @PUT("goals/{id}/progress")
     suspend fun updateProgress(@Path("id") id: String, @Body request: GoalProgressRequest)
 
-    /** 204. Pinning unpins every other goal server-side (Goals PRD 8.3). */
+    /** 204. Goals PRD 2.0: pins are independent (older servers still unpin the others). */
     @PUT("goals/{id}/pin")
     suspend fun setPinned(@Path("id") id: String, @Body request: GoalPinRequest)
 
@@ -77,6 +77,18 @@ interface GoalApi {
     /** 201 (log id) — body ignored. */
     @POST("habits/{id}/log")
     suspend fun logHabit(@Path("id") id: String, @Body log: HabitLog)
+
+    /**
+     * 204 (also when there is nothing to delete). Deletes the habit's logs whose
+     * idempotency key is `"<id>:<day>"`; [day] is `yyyy-MM-dd` (Goals PRD 2.0 §8).
+     * 404 until the backend deploys — callers treat that as done.
+     */
+    @DELETE("habits/{id}/logs/{day}")
+    suspend fun deleteHabitLogs(@Path("id") id: String, @Path("day") day: String)
+
+    /** The caller's logs since [since] (`yyyy-MM-dd`), for restoring history / streaks on a fresh install. 404 until deployed. */
+    @GET("habits/logs")
+    suspend fun habitLogs(@Query("since") since: String): List<HabitLog>
 
     @GET("habits/{id}/streak")
     suspend fun getStreak(@Path("id") id: String): Streak

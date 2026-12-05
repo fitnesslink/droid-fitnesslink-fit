@@ -99,8 +99,16 @@ object PlayBillingRules {
     /** One Play pricing phase, stripped of Play types. */
     data class PricingPhase(val priceMicros: Long, val formattedPrice: String, val billingPeriod: String)
 
-    /** One `SubscriptionOfferDetails`, stripped of Play types. `offerId == null` is the base plan. */
-    data class OfferCandidate(val offerId: String?, val offerToken: String, val phases: List<PricingPhase>)
+    /**
+     * One `SubscriptionOfferDetails`, stripped of Play types. `offerId == null`
+     * is the base plan; [basePlanId] is the base plan the offer belongs to.
+     */
+    data class OfferCandidate(
+        val offerId: String?,
+        val offerToken: String,
+        val phases: List<PricingPhase>,
+        val basePlanId: String? = null
+    )
 
     /** What the paywall shows and buys for one plan. */
     data class OfferChoice(
@@ -122,15 +130,24 @@ object PlayBillingRules {
      * offer (Play filters out offers the Google account isn't eligible for);
      * otherwise the base-plan offer. `trialEligible == null` (older server)
      * defers to Play's filtering alone.
+     *
+     * One Play subscription holds both the monthly and annual base plans, so
+     * when [basePlanId] is given only that base plan's offers are considered.
      */
-    fun selectOffer(candidates: List<OfferCandidate>, trialOfferId: String?, trialEligible: Boolean?): OfferChoice? {
+    fun selectOffer(
+        candidates: List<OfferCandidate>,
+        trialOfferId: String?,
+        trialEligible: Boolean?,
+        basePlanId: String? = null
+    ): OfferChoice? {
+        val pool = if (basePlanId.isNullOrBlank()) candidates else candidates.filter { it.basePlanId == basePlanId }
         val trial = if (trialEligible != false && !trialOfferId.isNullOrBlank()) {
-            candidates.firstOrNull { it.offerId == trialOfferId }
+            pool.firstOrNull { it.offerId == trialOfferId }
         } else null
         if (trial != null) choice(trial, isTrial = true)?.let { return it }
-        val base = candidates.firstOrNull { it.offerId == null }
+        val base = pool.firstOrNull { it.offerId == null }
             // No base-plan entry (shouldn't happen): any offer without a free phase.
-            ?: candidates.firstOrNull { c -> c.phases.none { it.priceMicros == 0L } }
+            ?: pool.firstOrNull { c -> c.phases.none { it.priceMicros == 0L } }
             ?: return null
         return choice(base, isTrial = false)
     }

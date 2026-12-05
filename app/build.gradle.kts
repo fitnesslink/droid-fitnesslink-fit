@@ -15,8 +15,8 @@ android {
         targetSdk = 36
         // CI passes -PversionCode / -PversionName (see .github/workflows/android-release.yml);
         // local builds fall back to the last hand-uploaded release.
-        versionCode = (findProperty("versionCode") as String?)?.toInt() ?: 4
-        versionName = (findProperty("versionName") as String?) ?: "2.0.1"
+        versionCode = (findProperty("versionCode") as String?)?.toInt() ?: 5
+        versionName = (findProperty("versionName") as String?) ?: "2.0.2"
 
         vectorDrawables {
             useSupportLibrary = true

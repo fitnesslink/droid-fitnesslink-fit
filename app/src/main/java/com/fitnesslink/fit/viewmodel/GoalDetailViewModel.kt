@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.fitnesslink.fit.goals.GoalStore
+import com.fitnesslink.fit.goals.SupportingHabitStore
 import com.fitnesslink.fit.model.Goal
 import com.fitnesslink.fit.model.Habit
 import com.fitnesslink.fit.model.Milestone
@@ -16,8 +17,8 @@ import kotlinx.coroutines.withContext
 
 /**
  * iOS `GoalDetailViewModel` over the local cache: goal, linked habits with
- * their streaks, milestones. Delete cascades through `GoalStore.delete`
- * (habits, streaks, logs; offline-safe). Milestone create / achieve are the
+ * their streaks, milestones. Delete removes the goal only (Goals PRD 2.0:
+ * its habits stay, unlinked). Milestone create / achieve are the
  * Android extras kept from the previous build.
  */
 class GoalDetailViewModel : ViewModel() {
@@ -56,15 +57,17 @@ class GoalDetailViewModel : ViewModel() {
         if (isDeleted) return
         val cached = GoalStore.goal(goalId)
         if (cached != null) goal = cached
-        habits = GoalStore.habits(goalId)
+        // Goals PRD 2.0: effective links (config, else legacy goalId), computed streaks.
+        val index = SupportingHabitStore.index()
+        habits = index.habitsForGoal(goalId).map { it.first }
         milestones = GoalStore.milestones(goalId)
-        streaks = habits.associate { it.id to (GoalStore.streak(it.id) ?: Streak(habitId = it.id)) }
+        streaks = habits.associate { it.id to Streak(habitId = it.id, currentCount = SupportingHabitStore.streak(it, index)) }
     }
 
     val completedMilestones: List<Milestone> get() = milestones.filter { it.achievedAt != null }
     val upcomingMilestones: List<Milestone> get() = milestones.filter { it.achievedAt == null }
 
-    /** iOS `deleteGoal`: local cascade + queued server deletes. */
+    /** iOS `deleteGoal`: local delete + queued server delete; habits are kept. */
     fun deleteGoal(onDone: () -> Unit = {}) {
         if (goalId.isEmpty()) return
         viewModelScope.launch {

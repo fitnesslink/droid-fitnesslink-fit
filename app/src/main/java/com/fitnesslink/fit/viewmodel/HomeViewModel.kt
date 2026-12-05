@@ -9,8 +9,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.fitnesslink.fit.auth.AuthManager
 import com.fitnesslink.fit.calendar.CalendarService
+import com.fitnesslink.fit.goals.GoalStore
+import com.fitnesslink.fit.goals.SupportingHabitStore
 import com.fitnesslink.fit.model.DailyProgress
 import com.fitnesslink.fit.model.DateStripBuilder
 import com.fitnesslink.fit.model.DateStripEntry
@@ -18,34 +19,22 @@ import com.fitnesslink.fit.model.FitnessContent
 import com.fitnesslink.fit.model.Goal
 import com.fitnesslink.fit.model.GoalStatus
 import com.fitnesslink.fit.model.GoalSummary
-import com.fitnesslink.fit.model.HabitLog
 import com.fitnesslink.fit.model.HabitTodayItem
 import com.fitnesslink.fit.model.HomeDashboard
 import com.fitnesslink.fit.model.HomeDashboardMath
 import com.fitnesslink.fit.model.HomeDateItem
-import com.fitnesslink.fit.model.ModelGson
 import com.fitnesslink.fit.model.ProgramDates
-import com.fitnesslink.fit.model.Streak
 import com.fitnesslink.fit.model.WeightUnit
-import com.fitnesslink.fit.model.advanceHabitStreak
 import com.fitnesslink.fit.model.dailyProgressFor
-import com.fitnesslink.fit.model.rollBackHabitStreak
-import com.fitnesslink.fit.network.ApiClient
 import com.fitnesslink.fit.network.NetworkMonitor
 import com.fitnesslink.fit.persistence.DatabaseManager
 import com.fitnesslink.fit.persistence.dashboardSessions
-import com.fitnesslink.fit.persistence.deleteHabitLogById
-import com.fitnesslink.fit.persistence.habitIdsCompletedOn
-import com.fitnesslink.fit.persistence.habitLogOn
-import com.fitnesslink.fit.persistence.habitStreak
 import com.fitnesslink.fit.persistence.homeGoals
-import com.fitnesslink.fit.persistence.homeHabits
-import com.fitnesslink.fit.persistence.purgeOrphanedHabits
-import com.fitnesslink.fit.persistence.upsertHabitStreak
 import com.fitnesslink.fit.programs.UserProgramStore
 import com.fitnesslink.fit.sync.SyncDomain
 import com.fitnesslink.fit.sync.SyncManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -128,25 +117,14 @@ class HomeViewModel : ViewModel() {
     private var stripYear = 0
     private var stripMonth = -1
 
-    /**
-     * Streak snapshot taken right before a habit is tapped complete so
-     * `uncompleteHabit` can restore it bit-for-bit. Lost on relaunch — fine,
-     * undo is only meaningful right after an accidental tap.
-     */
-    private val preCompletionStreaks = HashMap<String, Streak>()
-    /** Sync-queue row id of the in-flight `HabitLog` create, keyed by habit id. */
-    private val pendingLogQueueIds = HashMap<String, String>()
+    /** In-flight Today's Habits rebuild (superseded by the next one). */
+    private var habitsJob: Job? = null
 
     val isSelectedDateToday: Boolean get() = ProgramDates.isSameDay(selectedDate.time, System.currentTimeMillis())
 
     /** "Today's Workout" or "Workouts on Oct 3". */
     val workoutSectionTitle: String
         get() = if (isSelectedDateToday) "Today's Workout" else "Workouts on ${monthDayFormat.format(selectedDate)}"
-
-    private val userId: String
-        get() = runCatching { AuthManager.currentUser.value?.id?.toString() }.getOrNull()
-            ?: runCatching { DatabaseManager.user()?.id }.getOrNull()
-            ?: ""
 
     private val sessionsUserId: String get() = runCatching { DatabaseManager.user()?.id }.getOrNull() ?: "user1"
 
@@ -155,6 +133,10 @@ class HomeViewModel : ViewModel() {
         // catalog refresh) re-render Home without a round trip.
         viewModelScope.launch { runCatching { CalendarService.changes.collect { hydrateFromCache() } } }
         viewModelScope.launch { runCatching { UserProgramStore.changes.collect { hydrateFromCache() } } }
+        // Habit checks / link edits made on other screens (All Habits, goal detail, Manage Habits).
+        viewModelScope.launch {
+            runCatching { GoalStore.ensureRegistered(); GoalStore.changes.collect { goalSummaries = goalSummariesFromCache(); refreshHabits() } }
+        }
     }
 
     // MARK: - Lifecycle
@@ -193,9 +175,7 @@ class HomeViewModel : ViewModel() {
         loadWorkoutsForSelectedDate()
         rebuildDateStrip()
         goalSummaries = goalSummariesFromCache()
-        todayHabits = todayHabitsFromCache()
-        // Reads `todayHabits`, so it has to run after the habit refresh above.
-        dailyProgress = dailyProgressFor(todayHabits)
+        refreshHabits()
         dashboards = computeDashboards(selectedDate.time)
     }
 
@@ -295,81 +275,42 @@ class HomeViewModel : ViewModel() {
         )
     }
 
-    private fun todayHabitsFromCache(): List<HabitTodayItem> {
-        val habits = runCatching { DatabaseManager.homeHabits() }.getOrDefault(emptyList()).filter { it.isActive }
-        val completed = runCatching { DatabaseManager.habitIdsCompletedOn() }.getOrDefault(emptySet())
-        val goalTitleById = runCatching { DatabaseManager.homeGoals() }.getOrDefault(emptyList())
-            .associate { it.id.lowercase(Locale.US) to it.title }
-        return habits.sortedBy { it.sortOrder }.map { habit ->
-            HabitTodayItem(
-                id = habit.id, habitId = habit.id, title = habit.title, habitType = habit.habitType, tier = habit.tier,
-                isCompletedToday = habit.id.lowercase(Locale.US) in completed,
-                streak = runCatching { DatabaseManager.habitStreak(habit.id) }.getOrNull() ?: Streak(),
-                anchorBehavior = habit.anchorBehavior, targetValue = habit.targetValue, targetUnit = habit.targetUnit,
-                currentSensorValue = null,
-                goalTitle = habit.goalId?.let { goalTitleById[it.lowercase(Locale.US)] },
-                sortOrder = habit.sortOrder
-            )
+    /**
+     * Goals PRD 2.0 Today's Habits (HOME-HAB-01..03): the unique habits
+     * scheduled today with Show on Home, from the effective associations —
+     * a habit linked to several goals appears and counts once, and an
+     * orphan never shows (nor is it purged). Runs off the main thread since
+     * it may insert Auto logs (HAB-04).
+     */
+    private fun refreshHabits() {
+        habitsJob?.cancel()
+        habitsJob = viewModelScope.launch {
+            val today = withContext(Dispatchers.IO) { runCatching { SupportingHabitStore.today() }.getOrNull() } ?: return@launch
+            todayHabits = today.home
+            dailyProgress = dailyProgressFor(todayHabits)
         }
     }
 
-    /**
-     * Mark a habit done for today: local log + advanced streak now, queued
-     * `POST habits/{id}/log` replayed by the habit-logs drain if the inline
-     * send fails (iOS `completeHabit`).
-     */
-    fun completeHabit(habitId: String) {
-        val index = todayHabits.indexOfFirst { it.habitId == habitId }
-        if (index < 0 || todayHabits[index].isCompletedToday) return
-        val habit = todayHabits[index]
-        val uid = userId
-        preCompletionStreaks[habitId] = habit.streak
+    /** Mark a habit done for today (local-first, keyed `<habitId>:<yyyy-MM-dd>` log; `GoalStore` queues the POST). */
+    fun completeHabit(habitId: String) = setHabitCompleted(habitId, true)
 
-        val log = HabitLog(habitId = habitId, userId = uid, completedAt = System.currentTimeMillis())
-        runCatching { DatabaseManager.insertHabitLog(log) }
-        val advanced = advanceHabitStreak(habit.streak, habitId, uid, log.completedAt)
-        runCatching { DatabaseManager.upsertHabitStreak(advanced) }
-
-        todayHabits = todayHabits.toMutableList().also { it[index] = habit.copy(isCompletedToday = true, streak = advanced) }
-        dailyProgress = dailyProgressFor(todayHabits)
-
-        val queueId = runCatching {
-            DatabaseManager.enqueueSyncEntry(SyncDomain.HABIT_LOGS.wireName, log.id, "create", ModelGson.instance.toJson(log))
-        }.getOrNull()
-        if (queueId != null) pendingLogQueueIds[habitId] = queueId
-        viewModelScope.launch {
-            if (!NetworkMonitor.isConnected.value) return@launch
-            try {
-                withContext(Dispatchers.IO) { ApiClient.goalApi.logHabit(habitId, log) }
-                queueId?.let { runCatching { DatabaseManager.markSyncEntrySynced(it) } }
-                pendingLogQueueIds.remove(habitId)
-            } catch (e: Exception) {
-                Log.w(TAG, "habit log send failed (drain will retry): ${e.message}")
-            }
-        }
-    }
-
-    /**
-     * Revert today's accidental completion: delete today's log row, restore
-     * the pre-tap streak (or best-effort roll back), and cancel the queued
-     * POST if the drain hasn't shipped it. The server has no DELETE for habit
-     * logs yet — a POST that already landed leaves transient server drift.
-     */
+    /** Revert today's completion: deletes the day's log locally and queues `DELETE habits/{id}/logs/{day}`. */
     fun uncompleteHabit(habitId: String) {
+        val item = todayHabits.firstOrNull { it.habitId == habitId } ?: return
+        if (item.isAutoCompleted) return
+        setHabitCompleted(habitId, false)
+    }
+
+    private fun setHabitCompleted(habitId: String, completed: Boolean) {
         val index = todayHabits.indexOfFirst { it.habitId == habitId }
-        if (index < 0 || !todayHabits[index].isCompletedToday) return
-        val habit = todayHabits[index]
-
-        runCatching { DatabaseManager.habitLogOn(habitId) }.getOrNull()?.let { log ->
-            runCatching { DatabaseManager.deleteHabitLogById(log.id) }
-        }
-        val restored = preCompletionStreaks.remove(habitId) ?: rollBackHabitStreak(habit.streak)
-        runCatching { DatabaseManager.upsertHabitStreak(restored) }
-
-        todayHabits = todayHabits.toMutableList().also { it[index] = habit.copy(isCompletedToday = false, streak = restored) }
+        if (index < 0 || todayHabits[index].isCompletedToday == completed) return
+        todayHabits = todayHabits.toMutableList().also { it[index] = it[index].copy(isCompletedToday = completed) }
         dailyProgress = dailyProgressFor(todayHabits)
-
-        pendingLogQueueIds.remove(habitId)?.let { runCatching { DatabaseManager.markSyncEntrySynced(it) } }
+        viewModelScope.launch {
+            runCatching { SupportingHabitStore.setCompleted(habitId, completed) }
+                .onFailure { Log.w(TAG, "habit toggle failed: ${it.message}") }
+            refreshHabits()
+        }
     }
 
     // MARK: - Dashboard
@@ -412,27 +353,14 @@ class HomeViewModel : ViewModel() {
         if (!NetworkMonitor.isConnected.value) return
         isRefreshing = true
         try {
-            // Push pending goal / habit writes first so a goal just saved
-            // can't be clobbered by a stale `list()` response.
+            // Push pending goal / habit writes. The goal / habit / log pull is
+            // `GoalStore.refresh()` (run by My Goals on Home), which keeps habits
+            // whose goals are gone (Goals PRD 2.0 — orphans are never purged)
+            // and notifies `GoalStore.changes`, which rebuilds Today's Habits.
             runCatching { SyncManager.drain(SyncDomain.GOALS) }
             runCatching { SyncManager.drain(SyncDomain.HABITS) }
             runCatching { SyncManager.drain(SyncDomain.HABIT_LOGS) }
-
-            var goalsAreAuthoritative = false
-            runCatching { withContext(Dispatchers.IO) { ApiClient.goalApi.list() } }.onSuccess { remote ->
-                withContext(Dispatchers.IO) { remote.forEach { runCatching { DatabaseManager.insertGoal(it) } } }
-                goalsAreAuthoritative = true
-                goalSummaries = goalSummariesFromCache()
-            }
-            runCatching { withContext(Dispatchers.IO) { ApiClient.goalApi.getMyHabits() } }.onSuccess { remote ->
-                withContext(Dispatchers.IO) {
-                    remote.forEach { runCatching { DatabaseManager.insertHabit(it) } }
-                    // Guarded on a successful goal pull so a failed `list()` can't make every habit look orphaned.
-                    if (goalsAreAuthoritative) runCatching { DatabaseManager.purgeOrphanedHabits() }
-                }
-                todayHabits = todayHabitsFromCache()
-                dailyProgress = dailyProgressFor(todayHabits)
-            }
+            refreshHabits()
 
             // Selected day's calendar from the server (drain-aware: the
             // calendar service pushes queued deletes / moves first and skips

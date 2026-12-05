@@ -625,6 +625,33 @@ fun MainTabNavigation(onLogout: () -> Unit = {}) {
                     onBack = { navController.popBackStack() }
                 )
             }
+            // Goals PRD 2.0 supporting habits (§7.6–§7.8).
+            composable(AppRoute.AllHabits.route) {
+                com.fitnesslink.fit.ui.goals.AllHabitsScreen(
+                    onBack = { navController.popBackStack() },
+                    onNavigate = { navController.navigate(it) }
+                )
+            }
+            composable(AppRoute.ManageAllHabits.route) {
+                com.fitnesslink.fit.ui.goals.ManageAllHabitsScreen(
+                    onBack = { navController.popBackStack() },
+                    onNavigate = { navController.navigate(it) }
+                )
+            }
+            composable(
+                AppRoute.ManageHabits.ROUTE,
+                arguments = listOf(
+                    navArgument("goalId") { type = NavType.StringType },
+                    navArgument("add") { type = NavType.StringType; defaultValue = "0" }
+                )
+            ) { backStackEntry ->
+                com.fitnesslink.fit.ui.goals.ManageHabitsScreen(
+                    goalId = backStackEntry.arguments?.getString("goalId") ?: "",
+                    openAdd = backStackEntry.arguments?.getString("add") == "1",
+                    onBack = { navController.popBackStack() },
+                    onNavigate = { navController.navigate(it) }
+                )
+            }
             composable("achievements") {
                 AchievementsScreen(onBack = { navController.popBackStack() })
             }

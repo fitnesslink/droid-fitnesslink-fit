@@ -11,9 +11,11 @@ import com.fitnesslink.fit.billing.PlayBillingRules.PricingPhase
 import com.fitnesslink.fit.billing.PlayBillingRules.VerifyOutcome
 import com.fitnesslink.fit.billing.RestoreResult
 import com.fitnesslink.fit.network.ApiError
+import com.fitnesslink.fit.network.dto.BillingTerm
 import com.fitnesslink.fit.network.dto.CheckoutContext
 import com.fitnesslink.fit.network.dto.Entitlement
 import com.fitnesslink.fit.network.dto.SubscriptionDto
+import com.fitnesslink.fit.network.dto.SubscriptionPlan
 import com.google.gson.Gson
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -75,6 +77,64 @@ class PlayBillingRulesTests {
     @Test
     fun `no offers - nothing to sell`() {
         assertNull(PlayBillingRules.selectOffer(emptyList(), "free-trial-7d", true))
+    }
+
+    // One Play subscription (fitnesslink_premium) holding both terms as base plans.
+    private val yearly = PricingPhase(149_990_000L, "$149.99", "P1Y")
+    private val monthlyBase = OfferCandidate(null, "monthly-base", listOf(paid), basePlanId = "monthly")
+    private val monthlyTrial = OfferCandidate("trial-monthly", "monthly-trial", listOf(free, paid), basePlanId = "monthly")
+    private val annualBase = OfferCandidate(null, "annual-base", listOf(yearly), basePlanId = "annual")
+    private val annualTrial = OfferCandidate("trial-annual", "annual-trial", listOf(free, yearly), basePlanId = "annual")
+    private val premium = listOf(monthlyBase, monthlyTrial, annualBase, annualTrial)
+
+    @Test
+    fun `one subscription with two base plans - each term gets its own trial`() {
+        val monthly = PlayBillingRules.selectOffer(premium, "trial-monthly", true, basePlanId = "monthly")!!
+        assertEquals("monthly-trial", monthly.candidate.offerToken)
+        assertEquals("P1M", monthly.billingPeriod)
+        val annual = PlayBillingRules.selectOffer(premium, "trial-annual", true, basePlanId = "annual")!!
+        assertEquals("annual-trial", annual.candidate.offerToken)
+        assertEquals("P1Y", annual.billingPeriod)
+        assertTrue(annual.isTrial)
+    }
+
+    @Test
+    fun `one subscription with two base plans - ineligible gets the matching base plan`() {
+        val annual = PlayBillingRules.selectOffer(premium, "trial-annual", false, basePlanId = "annual")!!
+        assertEquals("annual-base", annual.candidate.offerToken)
+        assertFalse(annual.isTrial)
+    }
+
+    @Test
+    fun `base plan id Play didn't return - nothing to sell`() {
+        assertNull(PlayBillingRules.selectOffer(premium, "trial-weekly", true, basePlanId = "weekly"))
+    }
+
+    @Test
+    fun `plans map Google to the parent subscription id and the base plan id`() {
+        // Shape of the live GET /billing/api/v1/plans response.
+        val json = """[
+            {"id":"m","name":"Premium Monthly","storeProducts":[
+              {"source":"Google","term":"Monthly","storeProductId":"monthly","storeSubscriptionId":"fitnesslink_premium","storeOfferId":"trial-monthly"}]},
+            {"id":"a","name":"Premium Annual","storeProducts":[
+              {"source":"Google","term":"Annual","storeProductId":"annual","storeSubscriptionId":"fitnesslink_premium","storeOfferId":"trial-annual"}]}
+        ]"""
+        val plans = Gson().fromJson(json, Array<SubscriptionPlan>::class.java).toList()
+        val monthly = plans.first { it.googleProductId(BillingTerm.MONTHLY) != null }
+        assertEquals("fitnesslink_premium", monthly.googleProductId(BillingTerm.MONTHLY))
+        assertEquals("monthly", monthly.googleBasePlanId(BillingTerm.MONTHLY))
+        assertEquals("trial-monthly", monthly.googleTrialOfferId(BillingTerm.MONTHLY))
+        val annual = plans.first { it.googleProductId(BillingTerm.ANNUAL) != null }
+        assertEquals("fitnesslink_premium", annual.googleProductId(BillingTerm.ANNUAL))
+        assertEquals("annual", annual.googleBasePlanId(BillingTerm.ANNUAL))
+    }
+
+    @Test
+    fun `plans without a parent subscription id use storeProductId as the product`() {
+        val json = """[{"id":"m","storeProducts":[{"source":"Google","term":"Monthly","storeProductId":"premium_monthly"}]}]"""
+        val plan = Gson().fromJson(json, Array<SubscriptionPlan>::class.java).single()
+        assertEquals("premium_monthly", plan.googleProductId(BillingTerm.MONTHLY))
+        assertNull(plan.googleBasePlanId(BillingTerm.MONTHLY))
     }
 
     @Test
