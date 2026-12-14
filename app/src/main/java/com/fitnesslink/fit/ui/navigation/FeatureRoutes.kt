@@ -26,4 +26,5 @@ fun NavGraphBuilder.featureRoutes(navController: NavHostController) {
     mealPlanRoutes(navController)
     foodLoggingRoutes(navController)
     quickStartRoutes(navController)
+    homeDashboardRoutes(navController)
 }

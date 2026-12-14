@@ -31,7 +31,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.fitnesslink.fit.model.HomeDashboard
+import com.fitnesslink.fit.home.DashboardCardAction
+import com.fitnesslink.fit.home.HomeDashboardStore
 import com.fitnesslink.fit.ui.components.HeaderView
 import com.fitnesslink.fit.ui.navigation.AppRoute
 import com.fitnesslink.fit.ui.navigation.AppRouter
@@ -49,7 +50,7 @@ import java.util.Calendar
 /**
  * Home tab (port of iOS `HomeView`). Section order matches iOS: date strip,
  * Today's Workout, My Program card, quick actions, Continue Where You Left
- * Off, goal cards, Today's Habits + daily footer, dashboard grid.
+ * Off, goal cards, Today's Habits + daily footer, customizable dashboard.
  *
  * Navigation: the two original callbacks are kept for `AppNavigation.kt`;
  * every other destination goes through [onNavigate] (a Navigation-Compose
@@ -71,7 +72,9 @@ fun HomeScreen(
     // the local DB and re-centres on today.
     LaunchedEffect(Unit) {
         WeeklyWorkoutGoalPrefs.initialize(context)
+        HomeDashboardStore.initialize(context)
         viewModel.onAppear()
+        HomeDashboardStore.refresh()
     }
     // Onboarding PRD v1.1 §25: first-run "Recommended for You".
     val recs = HomeRecommendationsStore
@@ -188,14 +191,19 @@ fun HomeScreen(
                 }
             }
 
+            // Home Dashboard PRD v1.0: customizable cards beneath Today's Habits (HD-AR-001).
             HomeDashboardView(
-                dashboards = viewModel.dashboards,
+                revision = viewModel.dashboardRevision,
                 onNavigate = onNavigate,
-                onGoalEdit = { dashboard ->
-                    when (dashboard.id) {
-                        HomeDashboard.ID_WORKOUTS_WEEK -> showWeeklyGoalEditor = true
-                        // Calorie targets live in the nutrition goals hub.
-                        HomeDashboard.ID_CALORIES_TODAY -> onNavigate("nutritionGoalSettings")
+                onAction = { action ->
+                    // Quick actions (§16.2 F) — separate from card navigation (HD-BR-015).
+                    when (action) {
+                        DashboardCardAction.SET_WEEKLY_GOAL -> showWeeklyGoalEditor = true
+                        DashboardCardAction.SET_CALORIE_GOAL -> onNavigate("nutritionGoalSettings")
+                        DashboardCardAction.CONNECT_HEALTH -> onNavigate(AppRoute.ConnectedApps.route)
+                        DashboardCardAction.LOG_WEIGHT -> onNavigate(AppRoute.WeightLog.route)
+                        DashboardCardAction.LOG_MEASUREMENTS -> onNavigate(AppRoute.MeasurementsLog.route)
+                        DashboardCardAction.SET_GOAL, DashboardCardAction.CREATE_HABIT -> onNavigate(AppRoute.GoalCreation.route)
                     }
                 }
             )

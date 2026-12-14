@@ -176,9 +176,9 @@ object ProgressMetricsEngine {
 
     class Window(val range: ReportTimeRange, val nowMs: Long, val timeZone: TimeZone = TimeZone.getDefault()) {
         /** Start of the current period; null = All Time. */
-        val start: Long? = range.startMillis(nowMs)
+        val start: Long? = range.startMillis(nowMs, timeZone)
         /** The previous equivalent period `[start, end)`; null = All Time. */
-        val previous: LongRange? = range.previousInterval(nowMs)
+        val previous: LongRange? = range.previousInterval(nowMs, timeZone)
 
         /** Earliest date any query needs (covers the previous period). */
         val fetchStart: Long get() = previous?.first ?: start ?: 0L
@@ -320,9 +320,11 @@ object ProgressMetricsEngine {
         if (ProgressMetric.WORKOUT_STREAK in metrics || ProgressMetric.LONGEST_STREAK in metrics) {
             val allDates = source.workoutDates()
             set(ProgressMetric.WORKOUT_STREAK) {
+                // Shared streak framework (Home Dashboard Appendix A.3): an
+                // unfinished today never resets the streak.
                 MetricResult(
                     ProgressMetric.WORKOUT_STREAK,
-                    streaks(allDates, window.nowMs, window.timeZone).first.toDouble(),
+                    StreakEngine.daily(allDates.map { it.time }, window.nowMs, window.timeZone).current.toDouble(),
                     availability = available
                 )
             }

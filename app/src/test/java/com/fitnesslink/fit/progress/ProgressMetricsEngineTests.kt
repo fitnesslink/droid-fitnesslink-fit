@@ -362,6 +362,6 @@ class ProgressMetricsEngineTests {
         assertEquals("1.5k lbs", ProgressMetric.TRAINING_VOLUME.format(1500.0))
         assertEquals("1 day", ProgressMetric.WORKOUT_STREAK.format(1.0))
         assertEquals("+2.0 lbs", ProgressMetric.WEIGHT_CHANGE.format(2.0))
-        assertEquals("7.0 / 10", ProgressMetric.AVERAGE_RPE.format(7.0))
+        assertEquals("7.0/10", ProgressMetric.AVERAGE_RPE.format(7.0))
     }
 }

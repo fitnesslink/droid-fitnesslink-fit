@@ -258,14 +258,10 @@ enum class ProgressMetric(val title: String) {
     fun format(value: Double): String = when (this) {
         TOTAL_WORKOUTS, TOTAL_SETS, TOTAL_REPS, PERSONAL_RECORDS, INCOMPLETE_WORKOUTS,
         ACTIVE_GOALS, GOALS_COMPLETED -> grouped(value)
-        TOTAL_TIME, AVG_WORKOUT_DURATION, AVERAGE_SLEEP -> duration(value)
-        TRAINING_VOLUME -> {
-            val display = WeightUnit.displayValue(value)
-            val label = WeightUnit.current.label
-            if (display >= 1000) String.format(Locale.US, "%.1fk %s", display / 1000, label)
-            else "${display.roundToLong()} $label"
-        }
-        AVERAGE_RPE -> String.format(Locale.US, "%.1f / 10", value)
+        // Compact display formats shared with the Home Dashboard (HD PRD §7.1).
+        TOTAL_TIME, AVG_WORKOUT_DURATION, AVERAGE_SLEEP -> CompactFormat.duration(value)
+        TRAINING_VOLUME -> CompactFormat.weight(value)
+        AVERAGE_RPE -> CompactFormat.rpe(value)
         WORKOUT_STREAK, LONGEST_STREAK -> if (value == 1.0) "1 day" else "${value.toInt()} days"
         CALORIES_BURNED, AVG_CALORIES_CONSUMED, ACTIVE_CALORIES -> "${grouped(value)} kcal"
         AVG_PROTEIN, AVG_CARBS, AVG_FAT -> "${value.roundToLong()} g"
@@ -303,12 +299,6 @@ enum class ProgressMetric(val title: String) {
         private fun grouped(value: Double): String =
             NumberFormat.getIntegerInstance().format(value.roundToLong())
 
-        private fun duration(seconds: Double): String {
-            val total = seconds.roundToLong()
-            val h = total / 3600
-            val m = (total % 3600) / 60
-            return if (h > 0) "${h}h ${m}m" else "${m}m"
-        }
     }
 }
 

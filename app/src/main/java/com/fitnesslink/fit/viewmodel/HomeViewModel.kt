@@ -20,15 +20,12 @@ import com.fitnesslink.fit.model.Goal
 import com.fitnesslink.fit.model.GoalStatus
 import com.fitnesslink.fit.model.GoalSummary
 import com.fitnesslink.fit.model.HabitTodayItem
-import com.fitnesslink.fit.model.HomeDashboard
-import com.fitnesslink.fit.model.HomeDashboardMath
 import com.fitnesslink.fit.model.HomeDateItem
 import com.fitnesslink.fit.model.ProgramDates
 import com.fitnesslink.fit.model.WeightUnit
 import com.fitnesslink.fit.model.dailyProgressFor
 import com.fitnesslink.fit.network.NetworkMonitor
 import com.fitnesslink.fit.persistence.DatabaseManager
-import com.fitnesslink.fit.persistence.dashboardSessions
 import com.fitnesslink.fit.persistence.homeGoals
 import com.fitnesslink.fit.programs.UserProgramStore
 import com.fitnesslink.fit.sync.SyncDomain
@@ -79,7 +76,12 @@ object WeeklyWorkoutGoalPrefs {
 class HomeViewModel : ViewModel() {
     var dateItems by mutableStateOf<List<HomeDateItem>>(emptyList())
         private set
-    var dashboards by mutableStateOf<List<HomeDashboard>>(emptyList())
+    /**
+     * Bumped whenever data the Home Dashboard cards read may have changed
+     * (appear, hydrate, goal edits, habit check-offs) so the cards refresh
+     * (Home Dashboard PRD HD-BR-003).
+     */
+    var dashboardRevision by mutableIntStateOf(0)
         private set
     var goalSummaries by mutableStateOf<List<GoalSummary>>(emptyList())
         private set
@@ -176,7 +178,7 @@ class HomeViewModel : ViewModel() {
         rebuildDateStrip()
         goalSummaries = goalSummariesFromCache()
         refreshHabits()
-        dashboards = computeDashboards(selectedDate.time)
+        dashboardRevision += 1
     }
 
     /**
@@ -209,7 +211,8 @@ class HomeViewModel : ViewModel() {
         selectedDate = cal.time
         loadWorkoutsForSelectedDate()
         rebuildDateStrip()
-        dashboards = computeDashboards(selectedDate.time)
+        // The dashboard reports each card's own period ending now — it does
+        // not follow the browsed day (Home Dashboard PRD HD-AR-011).
     }
 
     // MARK: - Calendar-derived sections
@@ -310,6 +313,7 @@ class HomeViewModel : ViewModel() {
             runCatching { SupportingHabitStore.setCompleted(habitId, completed) }
                 .onFailure { Log.w(TAG, "habit toggle failed: ${it.message}") }
             refreshHabits()
+            dashboardRevision += 1
         }
     }
 
@@ -318,33 +322,7 @@ class HomeViewModel : ViewModel() {
     fun setWeeklyWorkoutGoal(goal: Int) {
         WeeklyWorkoutGoalPrefs.set(goal)
         weeklyWorkoutGoal = goal
-        dashboards = computeDashboards(selectedDate.time)
-    }
-
-    /**
-     * Four tiles: workouts + volume cover the 7-day window ending on the
-     * selected day, calories the day itself, streak stays anchored to today.
-     */
-    private fun computeDashboards(referenceMillis: Long): List<HomeDashboard> {
-        val now = System.currentTimeMillis()
-        val weekStart = HomeDashboardMath.weekWindowStart(referenceMillis)
-        val lookback = minOf(weekStart, ProgramDates.addDays(ProgramDates.startOfDay(now), -90))
-        val sessions = runCatching { DatabaseManager.dashboardSessions(sessionsUserId, lookback) }.getOrDefault(emptyList())
-        val thisWeek = HomeDashboardMath.sessionsThisWeek(sessions, referenceMillis)
-
-        val calorieGoal = runCatching { DatabaseManager.nutritionGoal().calorieGoal }.getOrDefault(0)
-        val dayCalories = runCatching { DatabaseManager.foodEntries(referenceMillis) }.getOrDefault(emptyList()).sumOf { it.calories }
-
-        return HomeDashboardMath.buildTiles(
-            workoutCount = thisWeek.size,
-            weeklyGoal = weeklyWorkoutGoal,
-            volumeDisplay = HomeDashboardMath.volumeDisplay(thisWeek),
-            volumeUnitLabel = WeightUnit.current.label,
-            dayCalories = dayCalories,
-            calorieGoal = calorieGoal,
-            calorieUnit = HomeDashboardMath.calorieUnit(referenceMillis, now),
-            streak = HomeDashboardMath.workoutStreak(sessions, now)
-        )
+        dashboardRevision += 1
     }
 
     // MARK: - Server refresh

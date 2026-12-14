@@ -9,6 +9,10 @@ import java.util.Date
  * All Stats and every report (iOS `ReportTimeRange`, Progress PRD §3.3 / §10.2).
  */
 enum class ReportTimeRange(val label: String, val shortLabel: String) {
+    /** Home Dashboard PRD §5.2: local midnight → now. */
+    TODAY("Today", "1D"),
+    /** Home Dashboard PRD §5.2: Sunday 00:00 local → now (calendar week, not rolling). */
+    THIS_WEEK("This Week", "Wk"),
     SEVEN_DAYS("7 Days", "7D"),
     THIRTY_DAYS("30 Days", "30D"),
     THREE_MONTHS("3 Months", "3M"),
@@ -19,6 +23,8 @@ enum class ReportTimeRange(val label: String, val shortLabel: String) {
     /** Lowercased phrase for comparison captions ("vs. previous 30 days"). */
     val previousPeriodPhrase: String
         get() = when (this) {
+            TODAY -> "this time yesterday"
+            THIS_WEEK -> "previous week"
             SEVEN_DAYS -> "previous 7 days"
             THIRTY_DAYS -> "previous 30 days"
             THREE_MONTHS -> "previous 3 months"
@@ -28,12 +34,13 @@ enum class ReportTimeRange(val label: String, val shortLabel: String) {
         }
 
     /** Daily buckets for short periods, weekly beyond a month. */
-    val groupsByWeek: Boolean get() = this != SEVEN_DAYS && this != THIRTY_DAYS
+    val groupsByWeek: Boolean
+        get() = this != TODAY && this != THIS_WEEK && this != SEVEN_DAYS && this != THIRTY_DAYS
 
     /** Day spacing between chart x-axis labels. */
     val axisStrideDays: Int
         get() = when (this) {
-            SEVEN_DAYS -> 1
+            TODAY, THIS_WEEK, SEVEN_DAYS -> 1
             THIRTY_DAYS -> 7
             THREE_MONTHS -> 14
             SIX_MONTHS -> 30
@@ -42,16 +49,19 @@ enum class ReportTimeRange(val label: String, val shortLabel: String) {
         }
 
     /** Start of the period ending [nowMs] in the local calendar (epoch ms); null for All Time. */
-    fun startMillis(nowMs: Long = System.currentTimeMillis()): Long? {
-        val (field, amount) = when (this) {
-            SEVEN_DAYS -> java.util.Calendar.DAY_OF_YEAR to -7
-            THIRTY_DAYS -> java.util.Calendar.DAY_OF_YEAR to -30
-            THREE_MONTHS -> java.util.Calendar.MONTH to -3
-            SIX_MONTHS -> java.util.Calendar.MONTH to -6
-            ONE_YEAR -> java.util.Calendar.YEAR to -1
+    fun startMillis(nowMs: Long = System.currentTimeMillis(), timeZone: java.util.TimeZone = java.util.TimeZone.getDefault()): Long? {
+        val cal = java.util.Calendar.getInstance(timeZone).apply { timeInMillis = nowMs }
+        when (this) {
+            TODAY -> return DashboardCalendar.startOfDay(nowMs, timeZone)
+            THIS_WEEK -> return DashboardCalendar.startOfWeek(nowMs, timeZone)
+            SEVEN_DAYS -> cal.add(java.util.Calendar.DAY_OF_YEAR, -7)
+            THIRTY_DAYS -> cal.add(java.util.Calendar.DAY_OF_YEAR, -30)
+            THREE_MONTHS -> cal.add(java.util.Calendar.MONTH, -3)
+            SIX_MONTHS -> cal.add(java.util.Calendar.MONTH, -6)
+            ONE_YEAR -> cal.add(java.util.Calendar.YEAR, -1)
             ALL_TIME -> return null
         }
-        return java.util.Calendar.getInstance().apply { timeInMillis = nowMs; add(field, amount) }.timeInMillis
+        return cal.timeInMillis
     }
 
     /** `startMillis` or 0 (All Time) — the `since` argument the SQLite readers take. */
@@ -59,12 +69,19 @@ enum class ReportTimeRange(val label: String, val shortLabel: String) {
 
     /**
      * The equivalent window immediately before this one, as `[start, end)`
-     * epoch ms (PRD §10.2); null for All Time.
+     * epoch ms (PRD §10.2); null for All Time. Today and This Week compare
+     * the same elapsed portion of yesterday / last week (Home Dashboard
+     * HD-CMP-001/002), e.g. Sun–Wed 10:00 vs. the previous Sun–Wed 10:00.
      */
-    fun previousInterval(nowMs: Long = System.currentTimeMillis()): LongRange? {
-        val start = startMillis(nowMs) ?: return null
+    fun previousInterval(nowMs: Long = System.currentTimeMillis(), timeZone: java.util.TimeZone = java.util.TimeZone.getDefault()): LongRange? {
+        val start = startMillis(nowMs, timeZone) ?: return null
         val length = nowMs - start
-        return (start - length) until start
+        val previousStart = when (this) {
+            TODAY -> DashboardCalendar.addDays(start, -1, timeZone)
+            THIS_WEEK -> DashboardCalendar.addDays(start, -7, timeZone)
+            else -> start - length
+        }
+        return previousStart until (previousStart + length)
     }
 
     companion object {
@@ -74,6 +91,31 @@ enum class ReportTimeRange(val label: String, val shortLabel: String) {
          */
         @Volatile var current: ReportTimeRange = THIRTY_DAYS
     }
+}
+
+/**
+ * Local-calendar helpers with Sunday-based weeks (Home Dashboard PRD §5.2:
+ * calendar weeks run Sunday–Saturday whatever the device locale says).
+ */
+object DashboardCalendar {
+    fun startOfDay(ms: Long, timeZone: java.util.TimeZone = java.util.TimeZone.getDefault()): Long =
+        java.util.Calendar.getInstance(timeZone).apply {
+            timeInMillis = ms
+            set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0)
+            set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+    /** Sunday 00:00 of the week containing [ms]. */
+    fun startOfWeek(ms: Long, timeZone: java.util.TimeZone = java.util.TimeZone.getDefault()): Long {
+        val cal = java.util.Calendar.getInstance(timeZone).apply { timeInMillis = startOfDay(ms, timeZone) }
+        val back = cal.get(java.util.Calendar.DAY_OF_WEEK) - java.util.Calendar.SUNDAY
+        cal.add(java.util.Calendar.DAY_OF_YEAR, -back)
+        return cal.timeInMillis
+    }
+
+    /** DST-safe: adds calendar days, not 24 h steps. */
+    fun addDays(ms: Long, days: Int, timeZone: java.util.TimeZone = java.util.TimeZone.getDefault()): Long =
+        java.util.Calendar.getInstance(timeZone).apply { timeInMillis = ms; add(java.util.Calendar.DAY_OF_YEAR, days) }.timeInMillis
 }
 
 // MARK: - Report Tab
