@@ -20,7 +20,13 @@ data class CreateMovementRequest(
     val equipmentIds: List<String> = emptyList(),
     /** MediaAsset ids. Omitting `imageId` falls back to the platform default image. */
     val imageId: String? = null,
-    val thumbnailId: String? = null
+    val thumbnailId: String? = null,
+    /**
+     * Unilateral Exercise PRD (UE-02): "bilateral" | "unilateral" | "not_applicable"; the server
+     * defaults a personal exercise to not_applicable when omitted. Pattern required when unilateral.
+     */
+    val laterality: String? = null,
+    val unilateralPattern: String? = null
 )
 
 /**
@@ -40,7 +46,10 @@ data class UpdateMovementRequest(
     val anatomyIds: List<String>? = null,
     val equipmentIds: List<String>? = null,
     val summary: String? = null,
-    val phoneVideoId: String? = null
+    val phoneVideoId: String? = null,
+    /** Unilateral Exercise PRD: null leaves the classification alone. */
+    val laterality: String? = null,
+    val unilateralPattern: String? = null
 ) {
     companion object {
         fun from(m: com.fitnesslink.fit.model.api.Movement) = UpdateMovementRequest(
@@ -53,7 +62,9 @@ data class UpdateMovementRequest(
             anatomyIds = m.anatomyIds.map { it.toString() },
             equipmentIds = m.equipmentIds.map { it.toString() },
             summary = m.summary,
-            phoneVideoId = m.phoneVideoId?.toString()
+            phoneVideoId = m.phoneVideoId?.toString(),
+            laterality = m.laterality?.rawValue,
+            unilateralPattern = m.unilateralPattern?.rawValue
         )
     }
 }

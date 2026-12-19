@@ -1,6 +1,10 @@
 package com.fitnesslink.fit.session
 
+import com.fitnesslink.fit.model.ExerciseSide
 import com.fitnesslink.fit.model.IntervalMath
+import com.fitnesslink.fit.model.effectiveSideRestSeconds
+import com.fitnesslink.fit.model.effectiveSideTransitionSeconds
+import com.fitnesslink.fit.model.isSequential
 import com.fitnesslink.fit.model.WorkoutTask
 import java.util.Locale
 
@@ -26,7 +30,13 @@ import java.util.Locale
 class SessionTransitionEngine(val tasks: List<WorkoutTask>) {
 
     /** Where the user is: task index, 1-based set (loose movements) and 1-based round (group members). */
-    data class Cursor(val position: Int, val set: Int = 1, val round: Int = 1)
+    data class Cursor(
+        val position: Int,
+        val set: Int = 1,
+        val round: Int = 1,
+        /** Unilateral Exercise PRD (UE-08): which half of a sequential set the cursor is on. null = right / not sided. */
+        val side: ExerciseSide? = null
+    )
 
     enum class RestKind {
         /** Between sets of the same loose movement (`restSeconds`). */
@@ -34,7 +44,9 @@ class SessionTransitionEngine(val tasks: List<WorkoutTask>) {
         /** Between members of a superset / circuit round (`restSeconds` on the member just finished). */
         BETWEEN_MEMBERS,
         /** Between rounds of a superset / circuit (`roundRestSeconds` on the lead), and the chained-Tabata recovery pause. */
-        BETWEEN_ROUNDS
+        BETWEEN_ROUNDS,
+        /** Unilateral Exercise PRD: right → left inside one sequential set (Rest Between Sides / Switch-Side Transition). */
+        BETWEEN_SIDES
     }
 
     /** The next item starts a new phase — everything the phase-transition prep screen shows (FTNSSLNK-399). */
@@ -82,16 +94,27 @@ class SessionTransitionEngine(val tasks: List<WorkoutTask>) {
         if (cursor.position !in tasks.indices) return Transition.WorkoutComplete
         val task = tasks[cursor.position]
 
+        // Unilateral Exercise PRD (UE-01.1, UE-04.1/2): a sequential set is Right then Left — both
+        // sides inside the current set / round before anything else moves on.
+        if (task.isSequential && !task.isInterval && (cursor.side ?: ExerciseSide.RIGHT) == ExerciseSide.RIGHT) {
+            val left = cursor.copy(side = ExerciseSide.LEFT)
+            val seconds = if (task.usesDuration) task.effectiveSideTransitionSeconds else task.effectiveSideRestSeconds
+            return if (seconds > 0) Transition.Rest(seconds, RestKind.BETWEEN_SIDES, Transition.NextSet(left)) else Transition.NextSet(left)
+        }
+
         val range = groupRange(cursor.position)
         if (range != null) {
             // Interval blocks: the runner owns every phase; reaching the engine means the block is finished.
             if (task.isInterval) return afterItem(range.last)
             if (cursor.position < range.last) {
-                // More members in this round. A member's own `restSeconds` is the pause before the
-                // next member; a Rest task authored inside the group already counted down as itself.
+                // More members in this round. The block's Rest Between Exercises (lead
+                // `exerciseRestSeconds`, UE-04.1/2) wins; else a member's own `restSeconds` is the
+                // pause before the next member; a Rest task inside the group already counted down.
                 val step = Cursor(position = cursor.position + 1, set = 1, round = cursor.round)
-                if (!task.isRest && task.restSeconds > 0) {
-                    return Transition.Rest(task.restSeconds, RestKind.BETWEEN_MEMBERS, Transition.Step(step))
+                val leadRest = tasks[range.first].exerciseRestSeconds ?: 0
+                val between = if (leadRest > 0) leadRest else task.restSeconds
+                if (!task.isRest && between > 0) {
+                    return Transition.Rest(between, RestKind.BETWEEN_MEMBERS, Transition.Step(step))
                 }
                 return Transition.Step(step)
             }

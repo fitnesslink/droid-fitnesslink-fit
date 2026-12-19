@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Loop
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -79,6 +80,8 @@ import com.fitnesslink.fit.viewmodel.removeMemberConvertingToSuperset
 import com.fitnesslink.fit.viewmodel.requestMoveToPhase
 import com.fitnesslink.fit.viewmodel.setBlockRounds
 import com.fitnesslink.fit.viewmodel.ungroupRemovingMember
+import com.fitnesslink.fit.viewmodel.updateExerciseRestBetweenExercises
+import com.fitnesslink.fit.model.UnilateralDefaults
 import com.fitnesslink.fit.workouts.programming.IntervalStyleInfo
 import com.fitnesslink.fit.workouts.programming.IntervalTiming
 import com.fitnesslink.fit.workouts.programming.ProgrammingOps
@@ -205,6 +208,11 @@ private fun RoundsBlockHeader(row: TaskRow, phaseIndex: Int, tint: Color, viewMo
     val rounds = maxOf(1, row.totalRounds)
     val rest = lead.roundRestSeconds ?: 0
     var showRest by remember(lead.id) { mutableStateOf(false) }
+    // Unilateral Exercise PRD UE-04.1/2: between exercises in a round (none after the last
+    // exercise), separate from rounds. Stored on the lead's `exerciseRestSeconds`.
+    val exerciseRest = lead.exerciseRestSeconds ?: 0
+    var exerciseRestMenu by remember(lead.id) { mutableStateOf(false) }
+    var showCustomExerciseRest by remember(lead.id) { mutableStateOf(false) }
     Column(Modifier.padding(start = 12.dp, end = 6.dp, top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(if (row.isCircuit) Icons.Filled.Loop else Icons.Filled.Sync, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
@@ -225,6 +233,37 @@ private fun RoundsBlockHeader(row: TaskRow, phaseIndex: Int, tint: Color, viewMo
             )
             Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null, tint = FLTheme.colors.textSecondary, modifier = Modifier.size(16.dp))
         }
+        Box {
+            Row(
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { exerciseRestMenu = true }.padding(vertical = 4.dp, horizontal = 2.dp)
+            ) {
+                Icon(Icons.Filled.Timer, contentDescription = null, tint = FLTheme.colors.textSecondary, modifier = Modifier.size(14.dp))
+                Text(
+                    "Rest Between Exercises: ${ProgrammingSummary.duration(exerciseRest)}", fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium, color = FLTheme.colors.textPrimary
+                )
+                Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null, tint = FLTheme.colors.textSecondary, modifier = Modifier.size(16.dp))
+            }
+            DropdownMenu(expanded = exerciseRestMenu, onDismissRequest = { exerciseRestMenu = false }) {
+                UnilateralDefaults.exerciseRestPresets.forEach { s ->
+                    DropdownMenuItem(
+                        text = { Text("$s sec") },
+                        trailingIcon = if (s == exerciseRest) ({ Icon(Icons.Filled.Check, contentDescription = "Selected", modifier = Modifier.size(16.dp)) }) else null,
+                        onClick = { exerciseRestMenu = false; viewModel.updateExerciseRestBetweenExercises(lead.id, s) }
+                    )
+                }
+                DropdownMenuItem(text = { Text("Custom…") }, onClick = { exerciseRestMenu = false; showCustomExerciseRest = true })
+            }
+        }
+    }
+    if (showCustomExerciseRest) {
+        RestProgrammingSheet(
+            initialSeconds = if (exerciseRest > 0) exerciseRest else 30, title = ProgrammingSummary.RestContext.BETWEEN_EXERCISES.title,
+            confirmLabel = "Save",
+            onConfirm = { viewModel.updateExerciseRestBetweenExercises(lead.id, it); showCustomExerciseRest = false },
+            onDismiss = { showCustomExerciseRest = false }
+        )
     }
     if (showRest) {
         RestProgrammingSheet(

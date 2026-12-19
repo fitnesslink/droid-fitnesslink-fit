@@ -48,6 +48,10 @@ import com.fitnesslink.fit.session.SessionTransitionEngine
 import com.fitnesslink.fit.session.SessionTransitionEngine.Cursor
 import com.fitnesslink.fit.session.SessionTransitionEngine.PhaseChange
 import com.fitnesslink.fit.session.SessionTransitionEngine.RestKind
+import com.fitnesslink.fit.model.ExerciseSide
+import com.fitnesslink.fit.model.IntervalSideCue
+import com.fitnesslink.fit.model.UnilateralCopy
+import com.fitnesslink.fit.model.isSequential
 import com.fitnesslink.fit.session.SessionTransitionEngine.Transition
 import com.fitnesslink.fit.session.SessionWorkoutRefresh
 import com.fitnesslink.fit.session.SetState
@@ -180,7 +184,59 @@ class InteractiveSessionViewModel : ViewModel() {
     private var tickerJob: Job? = null
 
     private val engine: SessionTransitionEngine get() = SessionTransitionEngine(workoutTasks)
-    private val cursor: Cursor get() = Cursor(position, currentSet, currentRound)
+    private val cursor: Cursor get() = Cursor(position, currentSet, currentRound, currentSide)
+
+    // MARK: Unilateral sides (Unilateral Exercise PRD UE-08)
+
+    /** The left half the cursor moved to, pinned to the set it belongs to; any other cursor move falls back to the right side. */
+    private var leftSideKey: String? = null
+    private val sideKey: String get() = "$position#$currentSet#$currentRound"
+
+    /** Which half of a sequential set is on screen; null for ordinary work. */
+    val currentSide: ExerciseSide?
+        get() {
+            if (!workoutTask.isMovement || !workoutTask.isSequential || workoutTask.isInterval) return null
+            return if (leftSideKey == sideKey) ExerciseSide.LEFT else ExerciseSide.RIGHT
+        }
+
+    /** "Right side" / "Left side" for the work screen. */
+    val currentSideLabel: String?
+        get() {
+            if (intervalRunner != null) return intervalSideLabel
+            return currentSide?.let { if (it == ExerciseSide.RIGHT) "Right side" else "Left side" }
+        }
+
+    /** Side of the sequential member in the running interval block. */
+    var intervalSideLabel: String? = null
+        private set
+
+    /** UE-04.3..04.6: side cues inside Tabata / HIIT / EMOM / AMRAP — never extends the work interval. */
+    private fun cueIntervalSides(event: IntervalRunner.Event, runner: IntervalRunner) {
+        val member = runner.currentExercise ?: run { intervalSideLabel = null; return }
+        val mode = runner.intervalMode
+        when (event) {
+            IntervalRunner.Event.TransitionToWork -> {
+                val occ = IntervalSideCue.occurrence(
+                    runner.currentExerciseIndex, runner.currentSet, runner.currentRound,
+                    runner.sequenceOrder
+                ) { runner.memberIndex(it) }
+                val cue = IntervalSideCue.workStart(member, mode, occ)
+                intervalSideLabel = cue?.label
+                if (cue != null) AudioCueService.play(SessionCueEvent.SideCue(cue.spoken))
+            }
+            is IntervalRunner.Event.Tick -> {
+                if (runner.phase == IntervalPhase.WORK &&
+                    IntervalSideCue.isMidpoint(member, mode, event.remaining, runner.phaseDuration)
+                ) {
+                    intervalSideLabel = "Left side"
+                    AudioCueService.play(SessionCueEvent.SideCue(UnilateralCopy.Cue.SWITCH_TO_LEFT))
+                }
+            }
+            IntervalRunner.Event.TransitionToRest, IntervalRunner.Event.TransitionToBetweenSetsRest,
+            IntervalRunner.Event.BlockComplete -> intervalSideLabel = null
+            else -> Unit
+        }
+    }
     val currentSetNumber: Int get() = currentSet
     private val currentIteration: Int get() = if (workoutTask.groupId.isEmpty()) currentSet else currentRound
     val setTimerText: String get() = formatRestTime(setTimerSeconds)
@@ -309,6 +365,7 @@ class InteractiveSessionViewModel : ViewModel() {
             if (deferred != null && target != null) {
                 val task = firstMovement(target.position)
                 if (task != null) when (activeRestKind) {
+                    RestKind.BETWEEN_SIDES -> return descriptor(task, UpNextDescriptor.Kind.NextSet(target.set, maxOf(workoutTask.sets, 1)), detail = "Left side", startsIn = restSecondsRemaining)
                     RestKind.BETWEEN_SETS -> return descriptor(task, UpNextDescriptor.Kind.NextSet(target.set, workoutTask.sets), detail = "Set ${target.set} of ${workoutTask.sets}", startsIn = restSecondsRemaining)
                     RestKind.BETWEEN_MEMBERS -> return descriptor(task, UpNextDescriptor.Kind.NextMember(engine.memberLabel(task.order) ?: ""), prescription = SessionPrescription.unit(task), startsIn = restSecondsRemaining)
                     RestKind.BETWEEN_ROUNDS -> {
@@ -384,14 +441,25 @@ class InteractiveSessionViewModel : ViewModel() {
             return "Exercise ${maxOf(done, 1)} of $total"
         }
     val setHeadlineText: String?
-        get() = if (workoutTask.isMovement && !workoutTask.isInterval && workoutTask.groupId.isEmpty() && intervalRunner == null && workoutTask.sets > 1) "SET $currentSet OF ${workoutTask.sets}" else null
+        get() {
+            if (!(workoutTask.isMovement && !workoutTask.isInterval && workoutTask.groupId.isEmpty() && intervalRunner == null && workoutTask.sets > 1)) return null
+            val head = "SET $currentSet OF ${workoutTask.sets}"
+            return currentSide?.let { "$head · ${if (it == ExerciseSide.RIGHT) "RIGHT" else "LEFT"}" } ?: head
+        }
     val exerciseProgressText: String?
         get() {
-            intervalRunner?.let { r -> val total = maxOf(1, r.setsTotal); return if (total > 1) "Set ${maxOf(1, r.currentSet)} of $total" else null }
+            intervalRunner?.let { r ->
+                val total = maxOf(1, r.setsTotal)
+                if (total <= 1) return intervalSideLabel
+                return listOfNotNull("Set ${maxOf(1, r.currentSet)} of $total", intervalSideLabel).joinToString(" · ")
+            }
             if (!workoutTask.isMovement) return null
-            if (workoutTask.groupId.isNotEmpty()) return "Round $currentRound of ${maxOf(workoutTask.rounds ?: workoutTask.totalRounds, 1)}"
+            if (workoutTask.groupId.isNotEmpty()) {
+                return listOfNotNull("Round $currentRound of ${maxOf(workoutTask.rounds ?: workoutTask.totalRounds, 1)}", currentSideLabel).joinToString(" · ")
+            }
             val total = maxOf(workoutTask.sets, 1)
-            return if (total > 1) "Set $currentSet of $total" else null
+            if (total <= 1) return currentSideLabel
+            return listOfNotNull("Set $currentSet of $total", currentSideLabel).joinToString(" · ")
         }
     val restBackgroundMediaId: String?
         get() = when {
@@ -592,6 +660,7 @@ class InteractiveSessionViewModel : ViewModel() {
         }
         AudioCueService.play(SessionCueEvent.PrepEnded)
         syncSetTimer()
+        if (currentSide == ExerciseSide.RIGHT) AudioCueService.play(SessionCueEvent.SideCue(UnilateralCopy.Cue.RIGHT_SIDE))
         bump()
     }
 
@@ -601,9 +670,20 @@ class InteractiveSessionViewModel : ViewModel() {
         if (completing) markCurrentSetCompleted()
         when (transition) {
             is Transition.NextSet -> {
-                currentSet = transition.cursor.set
-                syncSetTimer()
-                AudioCueService.play(SessionCueEvent.SetAdvanced(transition.cursor.set, maxOf(workoutTask.sets, 1)))
+                val c = transition.cursor
+                if (c.side == ExerciseSide.LEFT && c.position == position) {
+                    // Right → Left inside the same set (UE-08).
+                    currentSet = c.set
+                    currentRound = c.round
+                    leftSideKey = sideKey
+                    syncSetTimer()
+                    AudioCueService.play(SessionCueEvent.SideCue(UnilateralCopy.Cue.LEFT_SIDE))
+                } else {
+                    currentSet = c.set
+                    syncSetTimer()
+                    AudioCueService.play(SessionCueEvent.SetAdvanced(c.set, maxOf(workoutTask.sets, 1)))
+                    if (currentSide == ExerciseSide.RIGHT) AudioCueService.play(SessionCueEvent.SideCue(UnilateralCopy.Cue.RIGHT_SIDE))
+                }
             }
             is Transition.Step -> {
                 val leavingRestBlock = engine.endsOnRestBlock(position)
@@ -619,7 +699,12 @@ class InteractiveSessionViewModel : ViewModel() {
                 isRest = true
                 stopSetTimer()
                 startRestCountdown(transition.seconds)
-                AudioCueService.play(SessionCueEvent.RestStarted(transition.seconds, SessionCuePhrasing.spokenUpNext(upNext?.title)))
+                if (transition.kind == RestKind.BETWEEN_SIDES) {
+                    // Rest Between Sides / Switch-Side Transition (UE-03.1/2).
+                    AudioCueService.play(SessionCueEvent.SideCue(UnilateralCopy.Cue.SWITCH_TO_LEFT))
+                } else {
+                    AudioCueService.play(SessionCueEvent.RestStarted(transition.seconds, SessionCuePhrasing.spokenUpNext(upNext?.title)))
+                }
             }
             is Transition.RestBlock -> land(transition.cursor, preparing = false, phaseChange = null)
             is Transition.Prepare -> land(transition.cursor, preparing = true, phaseChange = transition.phaseChange)
@@ -683,6 +768,11 @@ class InteractiveSessionViewModel : ViewModel() {
 
     private fun markCurrentSetCompleted() {
         if (!workoutTask.isMovement || workoutTask.isInterval || intervalRunner != null) return
+        // Unilateral Exercise PRD: NEXT completes the half on screen; the logical set completes with its second half (UE-05 / UE-09).
+        currentSide?.let { side ->
+            session.completeSide(workoutTask, currentIteration, side)
+            return
+        }
         session.completeSet(workoutTask.id, currentIteration, if (setTimerElapsedSeconds > 0) setTimerElapsedSeconds else null)
     }
 
@@ -1217,6 +1307,7 @@ class InteractiveSessionViewModel : ViewModel() {
 
     private fun handleRunnerEvent(event: IntervalRunner.Event, runner: IntervalRunner) {
         if (runner !== intervalRunner) return
+        cueIntervalSides(event, runner)
         val isEmom = runner.emomPlan != null
         // EMOM keeps today's beeps / haptics but speaks through its own coach (§8).
         AudioCueService.handle(event, finalRound = runner.isFinalRound, leadsToWork = runner.leadsIntoWork, voice = !isEmom)

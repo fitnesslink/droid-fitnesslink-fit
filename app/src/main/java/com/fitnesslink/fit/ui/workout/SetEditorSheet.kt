@@ -64,6 +64,8 @@ import com.fitnesslink.fit.model.IntervalMode
 import com.fitnesslink.fit.model.ProgramMetric
 import com.fitnesslink.fit.model.WeightUnit
 import com.fitnesslink.fit.model.WorkoutTask
+import com.fitnesslink.fit.model.durationTargetLabel
+import com.fitnesslink.fit.model.repsTargetLabel
 import com.fitnesslink.fit.persistence.DatabaseManager
 import com.fitnesslink.fit.persistence.exerciseHistorySets
 import com.fitnesslink.fit.persistence.exerciseNotes
@@ -227,7 +229,7 @@ fun ExerciseProgrammingEditor(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     chunk.forEach { m ->
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            MetricLabel(m, removable = shown.size > 1) { viewModel.removeProgramMetric(m, taskId) }
+                            MetricLabel(m, removable = shown.size > 1, task = task) { viewModel.removeProgramMetric(m, taskId) }
                             MetricInput(m, ProgrammingOps.value(m, task), key = "$taskId-$m") { viewModel.setProgramValue(m, it, taskId) }
                         }
                     }
@@ -241,6 +243,9 @@ fun ExerciseProgrammingEditor(
                 onChange = { m, set, v -> viewModel.setSetProgramValue(m, v, set, taskId) })
         }
         AddMetricButton(ProgramMetrics.addable(metrics, excluded)) { viewModel.addProgramMetric(it, taskId) }
+
+        // Unilateral Exercise PRD (UE-03, UE-04): per-side controls; nothing for ordinary work.
+        UnilateralSideControls(task, viewModel, (scope as? ProgrammingScope.IntervalMember)?.mode)
 
         if (scope !is ProgrammingScope.IntervalMember) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -325,17 +330,18 @@ private fun QuickProgrammingRow(task: WorkoutTask, metrics: List<ProgramMetric>,
 }
 
 /** Field label: "Reps", "Weight (lbs)", "Target RPE (Optional)", "Distance (mi)" … */
-internal fun metricFieldLabel(metric: ProgramMetric): String = when (metric) {
-    ProgramMetric.REPS -> "Reps"
-    ProgramMetric.DURATION -> "Duration"
+internal fun metricFieldLabel(metric: ProgramMetric, task: WorkoutTask? = null): String = when (metric) {
+    // Unilateral Exercise PRD: "Reps per Side" / "Total Reps", "Duration per Side" / "Total Duration".
+    ProgramMetric.REPS -> task?.repsTargetLabel ?: "Reps"
+    ProgramMetric.DURATION -> task?.durationTargetLabel ?: "Duration"
     ProgramMetric.RPE -> "Target RPE (Optional)"
     else -> metric.unit?.let { "${metric.label} ($it)" } ?: metric.label
 }
 
 @Composable
-private fun MetricLabel(metric: ProgramMetric, removable: Boolean, onRemove: () -> Unit) {
+private fun MetricLabel(metric: ProgramMetric, removable: Boolean, task: WorkoutTask? = null, onRemove: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(metricFieldLabel(metric), fontSize = 11.sp, color = FLTheme.colors.textSecondary, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+        Text(metricFieldLabel(metric, task), fontSize = 11.sp, color = FLTheme.colors.textSecondary, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
         if (removable) {
             Icon(
                 Icons.Filled.Close, contentDescription = "Remove ${metric.label}", tint = FLTheme.colors.textTertiary,
@@ -468,7 +474,7 @@ private fun PerSetTable(
             Text(unitWord, fontSize = 11.sp, color = FLTheme.colors.textSecondary, modifier = Modifier.width(40.dp))
             metrics.forEach { m ->
                 Box(Modifier.weight(1f)) {
-                    MetricLabel(m, removable) { onRemove(m) }
+                    MetricLabel(m, removable, task = task) { onRemove(m) }
                 }
             }
         }
@@ -564,6 +570,7 @@ private fun EmomMemberEditor(task: WorkoutTask, viewModel: WorkoutEditorViewMode
                 }
             }
         }
+        UnilateralSideControls(task, viewModel, IntervalMode.EMOM)
         HorizontalDivider()
         InstructionsField(value = task.instructions ?: "", onValueChange = { viewModel.updateInstructions(taskId, it) }, label = "Exercise Notes")
     }

@@ -1,6 +1,9 @@
 package com.fitnesslink.fit.workouts
 
 import com.fitnesslink.fit.model.DistanceUnit
+import com.fitnesslink.fit.model.Laterality
+import com.fitnesslink.fit.model.effectiveTargetBasis
+import com.fitnesslink.fit.model.isSequential
 import com.fitnesslink.fit.model.ProgramMetric
 import com.fitnesslink.fit.model.Workout
 import com.fitnesslink.fit.model.WorkoutPhase
@@ -156,7 +159,16 @@ object WorkoutTaskInputs {
         resistance = task.resistance?.takeIf { it >= 0 }?.let { BigDecimal.valueOf(it) },
         // Interval leads only (iOS parity); null = alternate. Only Tabata / HIIT read it.
         intervalSequence = if (task.isInterval) task.intervalSequence?.rawValue else null,
-        programmedMetrics = ProgramMetric.encodeCsv(task.programmedMetrics)
+        programmedMetrics = ProgramMetric.encodeCsv(task.programmedMetrics),
+        // Unilateral Exercise PRD (UE-01.2): the classification snapshot + side timing. Side-only
+        // fields ship for sequential tasks only; the server drops them for anything else too.
+        laterality = task.laterality?.rawValue,
+        unilateralPattern = if (task.laterality == Laterality.UNILATERAL) task.unilateralPattern?.rawValue else null,
+        targetBasis = task.effectiveTargetBasis?.rawValue,
+        sideRestSeconds = if (task.isSequential) task.sideRestSeconds else null,
+        sideTransitionSeconds = if (task.isSequential) task.sideTransitionSeconds else null,
+        sideExecution = if (task.isSequential) task.sideExecution?.rawValue else null,
+        exerciseRestSeconds = task.exerciseRestSeconds
     )
 
     /** Target RPE on the wire: 1–10 only. */

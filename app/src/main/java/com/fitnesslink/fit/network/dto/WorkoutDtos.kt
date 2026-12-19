@@ -64,7 +64,19 @@ data class WorkoutTaskInput(
     /** "alternate" | "sequential" — Tabata / HIIT leads only; null = alternate. */
     val intervalSequence: String? = null,
     /** CSV of `ProgramMetric` keys ("reps,weight"); null = derive. */
-    val programmedMetrics: String? = null
+    val programmedMetrics: String? = null,
+    /**
+     * Unilateral Exercise PRD snapshot (UE-01.2). null laterality = legacy task, executed as
+     * written. See fitnesslink-platform docs/architecture/unilateral-exercise-prd.md.
+     */
+    val laterality: String? = null,
+    val unilateralPattern: String? = null,
+    val targetBasis: String? = null,
+    val sideRestSeconds: Int? = null,
+    val sideTransitionSeconds: Int? = null,
+    val sideExecution: String? = null,
+    /** Group "Rest Between Exercises" (lead task of a superset / circuit). */
+    val exerciseRestSeconds: Int? = null
 )
 
 /** Per-set values on a task input. `weightKg` is whole lbs. */
@@ -285,7 +297,19 @@ data class WorkoutPhaseTemplateTaskInput(
     val targetRpe: Int? = null,
     val resistance: BigDecimal? = null,
     val intervalSequence: String? = null,
-    val programmedMetrics: String? = null
+    val programmedMetrics: String? = null,
+    /**
+     * Unilateral Exercise PRD snapshot (UE-01.2). null laterality = legacy task, executed as
+     * written. See fitnesslink-platform docs/architecture/unilateral-exercise-prd.md.
+     */
+    val laterality: String? = null,
+    val unilateralPattern: String? = null,
+    val targetBasis: String? = null,
+    val sideRestSeconds: Int? = null,
+    val sideTransitionSeconds: Int? = null,
+    val sideExecution: String? = null,
+    /** Group "Rest Between Exercises" (lead task of a superset / circuit). */
+    val exerciseRestSeconds: Int? = null
 ) {
     companion object {
         /** Lift a workout-save task payload into the template shape. */
@@ -324,7 +348,14 @@ data class WorkoutPhaseTemplateTaskInput(
             targetRpe = input.targetRpe,
             resistance = input.resistance,
             intervalSequence = input.intervalSequence,
-            programmedMetrics = input.programmedMetrics
+            programmedMetrics = input.programmedMetrics,
+            laterality = input.laterality,
+            unilateralPattern = input.unilateralPattern,
+            targetBasis = input.targetBasis,
+            sideRestSeconds = input.sideRestSeconds,
+            sideTransitionSeconds = input.sideTransitionSeconds,
+            sideExecution = input.sideExecution,
+            exerciseRestSeconds = input.exerciseRestSeconds
         )
     }
 }

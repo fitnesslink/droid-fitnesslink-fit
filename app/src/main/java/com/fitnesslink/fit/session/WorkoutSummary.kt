@@ -1,5 +1,7 @@
 package com.fitnesslink.fit.session
 
+import com.fitnesslink.fit.model.LogicalSetCount
+
 import com.fitnesslink.fit.model.DistanceUnit
 import com.fitnesslink.fit.model.DistanceValue
 import com.fitnesslink.fit.model.SessionExerciseRow
@@ -256,8 +258,13 @@ data class WorkoutSummaryStats(
             distance: DistanceValue? = null
         ): WorkoutSummaryStats {
             val performed = rows.filter { it.isPerformed }
+            // Unilateral Exercise PRD (UE-09.1): logical sets — a sequential set's Right + Left rows
+            // count once, and only when both are done.
+            val byTaskLc = LogicalSetCount.completedByTask(performed.map {
+                LogicalSetCount.Row(taskId = it.task.id, set = it.setNumber, side = it.side, completed = true)
+            })
             val completedByTask = mutableMapOf<String, Int>()
-            for (row in performed) completedByTask[row.task.id] = (completedByTask[row.task.id] ?: 0) + 1
+            for (task in tasks) byTaskLc[task.id.lowercase(java.util.Locale.US)]?.let { completedByTask[task.id] = it }
 
             var exercises = 0
             val missed = mutableListOf<MissedExercise>()
@@ -282,7 +289,7 @@ data class WorkoutSummaryStats(
             return WorkoutSummaryStats(
                 durationSeconds = maxOf(0, durationSeconds),
                 exercisesCompleted = exercises,
-                setsCompleted = performed.size,
+                setsCompleted = byTaskLc.values.sum(),
                 totalReps = performed.sumOf { it.reps },
                 totalVolumeLbs = volume,
                 missed = missed,

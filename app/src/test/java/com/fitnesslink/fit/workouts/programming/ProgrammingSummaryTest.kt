@@ -126,7 +126,7 @@ class ProgrammingSummaryTest {
         val row = TaskRow(task = lead, isSuperset = true, totalRounds = 4, advancedTasks = listOf(movement("b").copy(isSuperset = true)))
         assertEquals("4 rounds · 1 min rest between rounds", ProgrammingSummary.blockSubtitle(row))
         assertEquals("4 rounds · 45 sec rest between rounds", ProgrammingSummary.blockSubtitle(row.copy(task = lead.copy(roundRestSeconds = 45))))
-        assertEquals("Perform both exercises back-to-back, then rest before repeating.", ProgrammingSummary.blockDescription(row))
+        assertEquals("Perform both exercises back-to-back, following the programmed rest between exercises and rounds.", ProgrammingSummary.blockDescription(row))
         assertEquals("4 rounds", ProgrammingSummary.blockSubtitle(row.copy(task = lead.copy(roundRestSeconds = 0))))
         assertEquals("3 rounds inherited from superset", ProgrammingSummary.inheritedRounds(3, BlockKind.SUPERSET))
     }
@@ -134,7 +134,7 @@ class ProgrammingSummaryTest {
     @Test fun `circuit by row flag`() {
         val row = TaskRow(task = movement("a").copy(rounds = 3), isCircuit = true, totalRounds = 3, advancedTasks = listOf(movement("b"), movement("c")))
         assertEquals(BlockKind.CIRCUIT, ProgrammingSummary.blockKind(row))
-        assertEquals("Perform all exercises in sequence, then rest before beginning the next round.", ProgrammingSummary.blockDescription(row))
+        assertEquals("Perform all exercises in sequence, following the programmed rest between exercises and rounds.", ProgrammingSummary.blockDescription(row))
         assertNull(ProgrammingSummary.blockKind(TaskRow(task = movement())))
     }
 
@@ -168,7 +168,7 @@ class ProgrammingSummaryTest {
             "Alternate short work and recovery intervals. Traditional Tabata uses eight rounds of 20 seconds of work and 10 seconds of recovery.",
             ProgrammingSummary.blockDescription(BlockKind.TABATA)
         )
-        assertEquals("Alternate high-intensity work intervals with programmed recovery periods.", ProgrammingSummary.blockDescription(BlockKind.HIIT))
+        assertEquals("Perform each exercise for the programmed work interval, followed by the prescribed rest. Follow side-switching cues when applicable.", ProgrammingSummary.blockDescription(BlockKind.HIIT))
         assertEquals("Complete the assigned exercise at the beginning of each interval and recover during the remaining time.",
             ProgrammingSummary.blockDescription(BlockKind.EMOM))
         assertEquals("Complete as many rounds or repetitions as possible within the programmed duration.",

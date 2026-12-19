@@ -461,7 +461,7 @@ private fun QuickStartPhaseCard(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         GroupButton("Superset", PurpleTheme, Modifier.weight(1f)) { onAddGroup(ExerciseGroupType.Superset) }
                         GroupButton("Circuit", OrangeTheme, Modifier.weight(1f)) { onAddGroup(ExerciseGroupType.Circuit) }
-                        GroupButton("Interval", BlueTheme, Modifier.weight(1f)) { onAddGroup(ExerciseGroupType.Interval) }
+                        // Unilateral Exercise PRD UE-05: Interval creation is hidden in Quick Start (Superset | Circuit, equal width).
                     }
                 }
             }

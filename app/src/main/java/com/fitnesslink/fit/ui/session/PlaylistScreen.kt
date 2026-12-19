@@ -192,8 +192,8 @@ fun PlaylistScreen(
     }
 
     // Master Workout PRD §25.2: no cover image while the workout runs — a compact header pinned above
-    // the list keeps the name, status, timer, progress and the mode switch in view; Finish sits in its
-    // own bar below the list so it never covers content (PL-14).
+    // the list keeps the name, status, timer, progress and the mode switch in view. Unilateral Exercise
+    // PRD UE-07: Finish Workout + ⋯ follow the final item and scroll with the list — no sticky footer.
     Column(Modifier.fillMaxSize().background(FLTheme.colors.background)) {
         ActiveHeader(viewModel, highlightInteractive, onBack) { onNavigateToInteractive(workoutId) }
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -204,9 +204,9 @@ fun PlaylistScreen(
             } else {
                 PlaylistTasks(viewModel, onPlayVideo = { videoTask = it }, onInfo = { infoTask = it })
             }
-            Spacer(Modifier.height(12.dp))
+            FinishBar(viewModel, Modifier.padding(top = 10.dp)) { showDiscardConfirm = true }
+            Spacer(Modifier.navigationBarsPadding().height(12.dp))
         }
-        FinishBar(viewModel, Modifier.navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp)) { showDiscardConfirm = true }
     }
 
     videoTask?.let { task -> MovementVideoCover(task) { videoTask = null } }

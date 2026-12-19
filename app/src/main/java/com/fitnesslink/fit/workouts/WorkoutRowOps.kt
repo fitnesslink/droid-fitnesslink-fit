@@ -8,6 +8,10 @@ import com.fitnesslink.fit.model.IntervalMath
 import com.fitnesslink.fit.model.IntervalMode
 import com.fitnesslink.fit.model.IntervalPreset
 import com.fitnesslink.fit.model.IntervalSequence
+import com.fitnesslink.fit.model.Laterality
+import com.fitnesslink.fit.model.SideExecution
+import com.fitnesslink.fit.model.TargetBasis
+import com.fitnesslink.fit.model.UnilateralPattern
 import com.fitnesslink.fit.model.MovementLibraryItem
 import com.fitnesslink.fit.model.ProgramMetric
 import com.fitnesslink.fit.model.RestType
@@ -16,6 +20,7 @@ import com.fitnesslink.fit.model.TaskSetConfig
 import com.fitnesslink.fit.model.Workout
 import com.fitnesslink.fit.model.WorkoutPhase
 import com.fitnesslink.fit.model.WorkoutTask
+import com.fitnesslink.fit.model.applyingClassification
 import com.fitnesslink.fit.model.api.WorkoutPhaseTemplateTask
 import java.util.Locale
 import java.util.UUID
@@ -59,6 +64,27 @@ object WorkoutRowOps {
      */
     fun makeMovementTask(movement: MovementLibraryItem): WorkoutTask =
         ProgrammingOps.applyDefaultProgramming(baseMovementTask(movement), equipmentNames(movement))
+            // Unilateral Exercise PRD (UE-01.2): snapshot the exercise's classification at add time;
+            // later library changes never touch it.
+            .applyingClassification(movement.classification)
+
+    /**
+     * Staged-rollout restore (same rationale as the interval fields in [mergePreservingPhases]): a
+     * server build that predates the unilateral columns drops the keys, so keep the local snapshot.
+     */
+    fun restoreUnilateral(task: WorkoutTask, local: WorkoutTask): WorkoutTask {
+        val rest = task.exerciseRestSeconds ?: local.exerciseRestSeconds
+        if (task.laterality != null || local.laterality == null) return task.copy(exerciseRestSeconds = rest)
+        return task.copy(
+            laterality = local.laterality,
+            unilateralPattern = local.unilateralPattern,
+            targetBasis = local.targetBasis,
+            sideRestSeconds = local.sideRestSeconds,
+            sideTransitionSeconds = local.sideTransitionSeconds,
+            sideExecution = local.sideExecution,
+            exerciseRestSeconds = rest
+        )
+    }
 
     /** Equipment names for the metric heuristic; empty when the taxonomy cache is cold / unavailable (JVM tests). */
     private fun equipmentNames(movement: MovementLibraryItem): List<String> {
@@ -698,7 +724,14 @@ object WorkoutRowOps {
                 targetRpe = t.targetRpe,
                 resistance = t.resistance,
                 intervalSequence = if (mode != null) IntervalSequence.fromWire(t.intervalSequence) else null,
-                programmedMetrics = ProgramMetric.decodeCsv(t.programmedMetrics)
+                programmedMetrics = ProgramMetric.decodeCsv(t.programmedMetrics),
+                laterality = Laterality.fromWire(t.laterality),
+                unilateralPattern = UnilateralPattern.fromWire(t.unilateralPattern),
+                targetBasis = TargetBasis.fromWire(t.targetBasis),
+                sideRestSeconds = t.sideRestSeconds,
+                sideTransitionSeconds = t.sideTransitionSeconds,
+                sideExecution = SideExecution.fromWire(t.sideExecution),
+                exerciseRestSeconds = t.exerciseRestSeconds
             )
         }
 
@@ -790,7 +823,7 @@ object WorkoutRowOps {
             )
             if (!localTask.sameAcrossSets && t.setConfigs.isEmpty()) t = t.copy(sameAcrossSets = false, setConfigs = localTask.setConfigs)
             t = t.copy(setConfigs = restoreSetTargets(t.setConfigs, localTask.setConfigs))
-            return t
+            return restoreUnilateral(t, localTask)
         }
 
         fun restoreMember(task: WorkoutTask, localTask: WorkoutTask): WorkoutTask {
@@ -805,7 +838,7 @@ object WorkoutRowOps {
             t = t.copy(setConfigs = restoreSetTargets(t.setConfigs, localTask.setConfigs))
             if (localTask.isInterval) t = t.copy(isInterval = true)
             t = t.copy(intervalMode = t.intervalMode ?: localTask.intervalMode)
-            return t
+            return restoreUnilateral(t, localTask)
         }
 
         var mergedPhases = server.phases.map { phase ->

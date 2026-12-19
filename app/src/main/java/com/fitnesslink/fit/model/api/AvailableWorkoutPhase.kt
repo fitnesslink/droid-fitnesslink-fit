@@ -88,7 +88,19 @@ data class WorkoutPhaseTemplateTask(
     /** "alternate" | "sequential"; null = alternate. */
     val intervalSequence: String? = null,
     /** CSV of `ProgramMetric` keys; null = derive. */
-    val programmedMetrics: String? = null
+    val programmedMetrics: String? = null,
+    /**
+     * Unilateral Exercise PRD snapshot (UE-01.2). null laterality = legacy task, executed as
+     * written. See fitnesslink-platform docs/architecture/unilateral-exercise-prd.md.
+     */
+    val laterality: String? = null,
+    val unilateralPattern: String? = null,
+    val targetBasis: String? = null,
+    val sideRestSeconds: Int? = null,
+    val sideTransitionSeconds: Int? = null,
+    val sideExecution: String? = null,
+    /** Group "Rest Between Exercises" (lead task of a superset / circuit). */
+    val exerciseRestSeconds: Int? = null
 ) {
     class Adapter : TolerantAdapterFactory<WorkoutPhaseTemplateTask>(WorkoutPhaseTemplateTask::class.java)
 }

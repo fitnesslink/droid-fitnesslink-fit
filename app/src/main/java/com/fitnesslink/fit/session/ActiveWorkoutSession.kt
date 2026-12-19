@@ -4,6 +4,9 @@ import android.util.Log
 import com.fitnesslink.fit.calendar.CalendarSyncService
 import com.fitnesslink.fit.model.DistanceUnit
 import com.fitnesslink.fit.model.DistanceValue
+import com.fitnesslink.fit.model.ExerciseSide
+import com.fitnesslink.fit.model.SideLogMerge
+import com.fitnesslink.fit.model.isSequential
 import com.fitnesslink.fit.model.FitnessContent
 import com.fitnesslink.fit.model.ModelGson
 import com.fitnesslink.fit.model.SessionOverrides
@@ -426,8 +429,16 @@ object ActiveWorkoutSession {
         persistProgress()
         if (wid == null) return
         val uid = userId
+        // Unilateral Exercise PRD: sequential halves come back as Right / Left rows, never a whole-set row.
+        for (task in tasks.filter { it.isSequential }) {
+            val n = maxOf(rebuilt.logs[task.id]?.keys?.maxOrNull() ?: 0, required(task.id))
+            for (setNumber in 1..maxOf(n, 1)) for (side in ExerciseSide.entries) {
+                if (progress.isSideCompleted(task.id, setNumber, side)) writeSideRow(task, setNumber, side)
+            }
+        }
         for ((taskId, sets) in rebuilt.logs) {
             val task = tasks.firstOrNull { it.id == taskId }
+            if (task?.isSequential == true) continue
             for ((setNumber, config) in sets) {
                 DatabaseManager.upsertSessionHistoryEntry(
                     sessionId = sessionId, taskId = taskId, workoutId = wid, userId = uid, setNumber = setNumber,
@@ -479,6 +490,9 @@ object ActiveWorkoutSession {
         persistProgress()
         val wid = workoutId ?: return
         val task = registeredTasks[taskId] ?: DatabaseManager.workout(wid)?.allTasks?.firstOrNull { it.id == taskId }
+        // Unilateral Exercise PRD: a sequential set's history is its Right / Left rows (written per
+        // side, and by SessionRecorder at finish) — a whole-set row here would double its volume.
+        if (task?.isSequential == true) return
         DatabaseManager.upsertSessionHistoryEntry(
             sessionId = sessionId, taskId = taskId, workoutId = wid, userId = userId, setNumber = setNumber,
             reps = reps, weightLbs = weightLbs, taskName = task?.name ?: "", durationSeconds = durationSeconds,
@@ -696,6 +710,9 @@ object ActiveWorkoutSession {
             shifted[number] = log.copy(setNumber = number)
         }
         actualSetLogs = if (shifted.isEmpty()) actualSetLogs - id else actualSetLogs + (id to shifted)
+        if (task.isSequential) {
+            for (n in setNumber..count) for (side in ExerciseSide.entries) DatabaseManager.deleteSessionHistoryEntry(sessionId, id, n, side)
+        }
         progress.removeIteration(id, setNumber, count)
         progress.setSetPlan(id, plan)
         requiredIterations = requiredIterations + (id to maxOf(plan.size, 1))
@@ -703,6 +720,10 @@ object ActiveWorkoutSession {
         if (active != null && active.taskId == id && active.iteration > setNumber) activeSet = ActiveSetKey(id, active.iteration - 1)
         persistProgress()
         val wid = workoutId ?: return
+        if (task.isSequential) {
+            for (n in setNumber until count) for (side in ExerciseSide.entries) writeSideRow(task, n, side)
+            return
+        }
         for ((n, log) in shifted) {
             if (n < setNumber) continue
             DatabaseManager.upsertSessionHistoryEntry(
@@ -786,6 +807,160 @@ object ActiveWorkoutSession {
 
     private fun logValues(taskId: String, setNumber: Int, v: TaskSetConfig) {
         logSet(taskId, setNumber, v.weightKg, v.reps, v.durationSeconds, v.distance, v.distanceUnit, v.rpe, v.speedMph, v.incline)
+    }
+
+    // MARK: - Unilateral Exercise PRD (UE-05): Right / Left logging
+    //
+    // Sequential exercises log each logical set as a Right and a Left half. Each half has its own
+    // values and checkmark; the logical set (the `SessionProgress` entry every count, ring and
+    // resume rule reads) completes once both halves are completed. Set RPE is shared by the pair.
+    // Live history rows are written per half.
+
+    fun sideValues(taskId: String, setNumber: Int, side: ExerciseSide): TaskSetConfig? =
+        progress.sideRecord(taskId, setNumber, side)?.values
+
+    fun isSideCompleted(taskId: String, setNumber: Int, side: ExerciseSide): Boolean =
+        isSetCompleted(taskId, setNumber) || progress.isSideCompleted(taskId, setNumber, side)
+
+    fun sequentialRPE(taskId: String, setNumber: Int): Int? =
+        progress.setRPE(taskId, setNumber) ?: actualSetLogs[taskId]?.get(setNumber)?.rpe
+
+    /** 0-based indices of sequential sets with exactly one side done (UE-07: half-filled circle). */
+    fun partialSetIndices(taskId: String): Set<Int> {
+        val n = required(taskId)
+        if (n <= 0) return emptySet()
+        return (1..n).filter { progress.isPartial(taskId, it) }.map { it - 1 }.toSet()
+    }
+
+    /**
+     * UE-05.7 suggestion for one half: the programmed target for that set (per side), else the
+     * previous confirmed set of the same side in this workout, else null. Never an actual until accepted.
+     */
+    fun sideSuggestion(task: WorkoutTask, setNumber: Int, side: ExerciseSide): TaskSetConfig? {
+        prescribedSet(task, setNumber)?.let { return it }
+        if (setNumber <= 1) return null
+        for (n in setNumber - 1 downTo 1) {
+            val r = progress.sideRecord(task.id, n, side) ?: continue
+            val v = r.values ?: continue
+            if (r.completed && UniversalSetValues.hasAnyValue(v)) return UniversalSetValues.carryForward(v, setNumber)
+        }
+        return null
+    }
+
+    /** Auto-save one half's values (typed or accepted). A completed half re-logs in place. */
+    fun updateSideValues(task: WorkoutTask, setNumber: Int, side: ExerciseSide, values: TaskSetConfig) {
+        focusTaskId = task.id
+        val v = values.copy(setNumber = setNumber, rpe = null)
+        val record = (progress.sideRecord(task.id, setNumber, side) ?: SessionProgress.SideRecord())
+            .copy(values = if (UniversalSetValues.hasAnyValue(v)) v else null, userModified = true)
+        progress.setSideRecord(task.id, setNumber, side, record)
+        if (record.completed || isSetCompleted(task.id, setNumber)) {
+            writeSideRow(task, setNumber, side)
+            if (isSetCompleted(task.id, setNumber)) refreshCombinedLog(task, setNumber)
+        }
+        persistProgress()
+    }
+
+    fun setSequentialRPE(task: WorkoutTask, setNumber: Int, rpe: Int?) {
+        progress.setSetRPE(task.id, setNumber, rpe?.let(RPEScale::clamp))
+        if (isSetCompleted(task.id, setNumber)) {
+            refreshCombinedLog(task, setNumber)
+            for (side in ExerciseSide.entries) writeSideRow(task, setNumber, side)
+        }
+        persistProgress()
+    }
+
+    /**
+     * One half's checkmark. Completing records the half's values (else its untouched suggestion);
+     * the second half completes the logical set. Unchecking a half keeps every value and the other half.
+     */
+    fun toggleSideCompletion(task: WorkoutTask, setNumber: Int, side: ExerciseSide) {
+        val id = task.id
+        focusTaskId = id
+        if (isSideCompleted(id, setNumber, side)) {
+            val other = side.opposite
+            val otherDone = isSideCompleted(id, setNumber, other)
+            if (isSetCompleted(id, setNumber)) {
+                actualSetLogs[id]?.let { byTask -> actualSetLogs = actualSetLogs + (id to (byTask - setNumber)) }
+                progress.clearLog(id, setNumber)
+            }
+            val record = (progress.sideRecord(id, setNumber, side) ?: SessionProgress.SideRecord()).copy(completed = false)
+            progress.setSideRecord(id, setNumber, side, record)
+            if (otherDone) {
+                var o = progress.sideRecord(id, setNumber, other) ?: SessionProgress.SideRecord()
+                if (o.values == null) o = o.copy(values = sideSuggestion(task, setNumber, other))
+                progress.setSideRecord(id, setNumber, other, o.copy(completed = true))
+            }
+            DatabaseManager.deleteSessionHistoryEntry(sessionId, id, setNumber, side)
+            persistProgress()
+            return
+        }
+        var record = progress.sideRecord(id, setNumber, side) ?: SessionProgress.SideRecord()
+        if (record.values == null) record = record.copy(values = sideSuggestion(task, setNumber, side))
+        progress.setSideRecord(id, setNumber, side, record.copy(completed = true))
+        writeSideRow(task, setNumber, side)
+        if (progress.completedSides(id, setNumber).size == 2) {
+            progress.setDraft(id, setNumber, null, userModified = false)
+            progress.log(id, setNumber)
+            refreshCombinedLog(task, setNumber)
+        }
+        persistProgress()
+    }
+
+    /** Interactive NEXT on one half (no toggle: an already-completed half stays completed). */
+    fun completeSide(task: WorkoutTask, setNumber: Int, side: ExerciseSide) {
+        if (isSideCompleted(task.id, setNumber, side)) return
+        toggleSideCompletion(task, setNumber, side)
+    }
+
+    /**
+     * Done on the log screen (UE-05.7): complete every half whose visible metrics all hold confirmed
+     * values. Untouched suggestions are never saved.
+     */
+    fun completeConfirmedSides(task: WorkoutTask, metrics: List<LogMetric>) {
+        val n = setCount(task.id)
+        if (n <= 0 || metrics.isEmpty()) return
+        for (set in 1..n) for (side in ExerciseSide.entries) {
+            if (isSideCompleted(task.id, set, side)) continue
+            val r = progress.sideRecord(task.id, set, side) ?: continue
+            val v = r.values ?: continue
+            if (r.userModified != true || !metrics.all { UniversalSetValues.value(it, v) != null }) continue
+            toggleSideCompletion(task, set, side)
+        }
+    }
+
+    /** Next incomplete half in log order (R1, L1, R2, …). */
+    fun nextOpenSide(taskId: String): Pair<Int, ExerciseSide>? {
+        val n = setCount(taskId)
+        if (n <= 0) return null
+        for (set in 1..n) for (side in ExerciseSide.entries) if (!isSideCompleted(taskId, set, side)) return set to side
+        return null
+    }
+
+    private fun refreshCombinedLog(task: WorkoutTask, setNumber: Int) {
+        val byTask = (actualSetLogs[task.id] ?: emptyMap()).toMutableMap()
+        byTask[setNumber] = SideLogMerge.combined(
+            sideValues(task.id, setNumber, ExerciseSide.RIGHT),
+            sideValues(task.id, setNumber, ExerciseSide.LEFT),
+            setNumber, progress.setRPE(task.id, setNumber)
+        )
+        actualSetLogs = actualSetLogs + (task.id to byTask)
+    }
+
+    /** Live history row for one completed half (survives an app kill; SessionRecorder overwrites it in place at finish). */
+    fun writeSideRow(task: WorkoutTask, setNumber: Int, side: ExerciseSide) {
+        val wid = workoutId ?: return
+        if (!isSideCompleted(task.id, setNumber, side)) {
+            DatabaseManager.deleteSessionHistoryEntry(sessionId, task.id, setNumber, side)
+            return
+        }
+        val v = sideValues(task.id, setNumber, side) ?: sideSuggestion(task, setNumber, side)
+        DatabaseManager.upsertSessionHistoryEntry(
+            sessionId = sessionId, taskId = task.id, workoutId = wid, userId = userId, setNumber = setNumber,
+            reps = v?.reps ?: 0, weightLbs = v?.weightKg, taskName = task.name, durationSeconds = v?.durationSeconds,
+            movementId = task.movementId, distance = v?.distance, distanceUnit = v?.distanceUnit,
+            setRpe = progress.setRPE(task.id, setNumber), speedMph = v?.speedMph, incline = v?.incline, side = side
+        )
     }
 
     // MARK: - Breadcrumbs

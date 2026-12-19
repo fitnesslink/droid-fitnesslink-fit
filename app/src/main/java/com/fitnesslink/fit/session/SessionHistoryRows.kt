@@ -2,6 +2,9 @@ package com.fitnesslink.fit.session
 
 import com.fitnesslink.fit.model.DistanceUnit
 import com.fitnesslink.fit.model.DistanceValue
+import com.fitnesslink.fit.model.ExerciseSide
+import com.fitnesslink.fit.model.SideLogMerge
+import com.fitnesslink.fit.model.isSequential
 import com.fitnesslink.fit.model.ModelGson
 import com.fitnesslink.fit.model.TaskSetConfig
 import com.fitnesslink.fit.model.WorkoutTask
@@ -59,7 +62,9 @@ data class SessionHistoryRow(
     /** Universal Logging extras (Set RPE, speed, incline). Local history only — the sessions API has no fields for them yet. */
     val setRpe: Int? = null,
     val speedMph: Double? = null,
-    val incline: Double? = null
+    val incline: Double? = null,
+    /** Unilateral Exercise PRD: the Right / Left half of a sequential logical set (two rows share [setNumber]); null otherwise. */
+    val side: ExerciseSide? = null
 ) {
     /** Performed sets — the only ones the local stats tables hold and the only ones that contribute reps / volume. */
     val isPerformed: Boolean get() = status == SessionSetStatus.COMPLETED
@@ -84,7 +89,8 @@ data class SessionHistoryRow(
         status = status.rawValue,
         metricsLogged = metricsLogged,
         distance = if (isPerformed) distance?.value else null,
-        distanceUnit = if (isPerformed) distance?.unit?.rawValue else null
+        distanceUnit = if (isPerformed) distance?.unit?.rawValue else null,
+        side = side?.rawValue
     )
 }
 
@@ -108,6 +114,11 @@ object SessionHistoryRows {
             for (setNumber in 1..maxOf(required, 1)) {
                 val entry = progress.entry(task.id, setNumber)
                 val logged = logs[setNumber]
+                // Unilateral Exercise PRD (UE-05, UE-09): a sequential set records its Right and Left halves as two rows.
+                if (task.isSequential) {
+                    val sided = sideRows(task, setNumber, entry, logged, progress)
+                    if (sided != null) { rows.addAll(sided); continue }
+                }
                 val draft = entry.draft
                 val status = SessionSetStatus.fromSetState(entry.state) ?: when {
                     logged != null -> SessionSetStatus.COMPLETED
@@ -150,6 +161,39 @@ object SessionHistoryRows {
             }
         }
         return rows
+    }
+
+    /**
+     * Rows for one sequential logical set: both halves when the set is completed (side values, else
+     * the log / plan for each), the completed half alone for a partial set. Null = not sided
+     * (skipped / incomplete / nothing recorded) — the caller's single-row rules apply.
+     */
+    fun sideRows(
+        task: WorkoutTask, setNumber: Int, entry: SessionProgress.Entry,
+        logged: TaskSetConfig?, progress: SessionProgress
+    ): List<SessionHistoryRow>? {
+        val done = progress.completedSides(task.id, setNumber)
+        val sides: List<ExerciseSide> = when {
+            entry.state == SetState.COMPLETED -> ExerciseSide.entries
+            done.isNotEmpty() && (entry.state == SetState.UPCOMING || entry.state == SetState.ACTIVE) ->
+                ExerciseSide.entries.filter { it in done }
+            else -> return null
+        }
+        val rpe = progress.setRPE(task.id, setNumber) ?: logged?.rpe
+        val planned = task.setConfigs.firstOrNull { it.setNumber == setNumber }
+        return sides.map { side ->
+            val values = progress.sideRecord(task.id, setNumber, side)?.values ?: logged
+            SessionHistoryRow(
+                task = task, setNumber = setNumber, status = SessionSetStatus.COMPLETED,
+                metricsLogged = values != null,
+                reps = values?.reps ?: planned?.reps ?: (if (task.usesDuration) 0 else task.reps),
+                weightLbs = values?.weightKg ?: planned?.weightKg ?: (task.weightKg ?: 0).toDouble(),
+                durationSeconds = values?.durationSeconds ?: planned?.durationSeconds ?: (if (task.usesDuration) task.durationSeconds else null),
+                distance = values?.distanceValue,
+                setRpe = rpe, speedMph = values?.speedMph, incline = values?.incline,
+                side = side
+            )
+        }
     }
 }
 
@@ -244,6 +288,26 @@ fun rebuiltProgress(entries: List<SessionHistoryEntry>, taskIds: List<String> = 
     for (entry in entries.sortedBy { it.logDate.time }) {
         val taskId = canonical[entry.workoutTaskId.lowercase(Locale.US)] ?: entry.workoutTaskId.lowercase(Locale.US)
         val setNumber = maxOf(entry.set ?: 1, 1)
+        val side = ExerciseSide.fromWire(entry.side)
+        if (side != null) {
+            // Unilateral Exercise PRD: a sequential half. The logical set completes once both halves are back.
+            if (SessionSetStatus.fromWire(entry.status) != SessionSetStatus.COMPLETED) continue
+            val values = TaskSetConfig(
+                setNumber = setNumber, reps = entry.reps ?: 0, weightKg = entry.weightLifted,
+                durationSeconds = entry.intervalSeconds, distance = entry.distance,
+                distanceUnit = DistanceUnit.fromWire(entry.distanceUnit)?.rawValue
+            )
+            progress.setSideRecord(taskId, setNumber, side, SessionProgress.SideRecord(completed = true, values = values, userModified = true))
+            if (progress.completedSides(taskId, setNumber).size == 2) {
+                progress.log(taskId, setNumber)
+                logs.getOrPut(taskId) { mutableMapOf() }[setNumber] = SideLogMerge.combined(
+                    progress.sideRecord(taskId, setNumber, ExerciseSide.RIGHT)?.values,
+                    progress.sideRecord(taskId, setNumber, ExerciseSide.LEFT)?.values,
+                    setNumber, null
+                )
+            }
+            continue
+        }
         when (SessionSetStatus.fromWire(entry.status)) {
             SessionSetStatus.COMPLETED -> {
                 if (entry.hasLoggedMetrics) {

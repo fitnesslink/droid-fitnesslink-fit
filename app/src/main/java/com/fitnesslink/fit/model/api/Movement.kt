@@ -1,6 +1,9 @@
 package com.fitnesslink.fit.model.api
 
+import com.fitnesslink.fit.model.Laterality
+import com.fitnesslink.fit.model.MovementClassification
 import com.fitnesslink.fit.model.TolerantAdapterFactory
+import com.fitnesslink.fit.model.UnilateralPattern
 import com.google.gson.JsonObject
 import com.google.gson.annotations.JsonAdapter
 import java.util.UUID
@@ -44,9 +47,17 @@ data class Movement(
     /** Plain-text overview shown above the structured sections. */
     val summary: String? = null,
     /** Structured, ordered instructional content (Setup / Execution / Breathe / Tips). */
-    val sections: List<MovementSection> = emptyList()
+    val sections: List<MovementSection> = emptyList(),
+    /**
+     * Unilateral Exercise PRD (UE-01/UE-02): classification + execution pattern.
+     * null laterality = not yet classified (legacy library rows).
+     */
+    val laterality: Laterality? = null,
+    val unilateralPattern: UnilateralPattern? = null
 ) {
     val createdAt get() = audit?.timestamp
+
+    val classification: MovementClassification get() = MovementClassification(laterality, unilateralPattern)
 
     val isVideoReady: Boolean get() = (videoStatus ?: MuxStatus.READY) == MuxStatus.READY
     val isPhoneVideoReady: Boolean get() = phoneVideoId != null && (phoneVideoStatus ?: MuxStatus.READY) == MuxStatus.READY
@@ -70,6 +81,15 @@ data class Movement(
             // A malformed sections payload falls back to empty rather than failing the decode.
             raw.get("sections")?.let { if (!it.isJsonArray) raw.remove("sections") }
             if (!raw.has("isSharedWithMe")) raw.addProperty("isSharedWithMe", false)
+            // Unilateral PRD: tolerate any casing; drop unknown values instead of failing.
+            raw.get("laterality")?.let { e ->
+                val v = e.takeIf { it.isJsonPrimitive }?.let { Laterality.fromWire(it.asString) }
+                if (v == null) raw.remove("laterality") else raw.addProperty("laterality", v.rawValue)
+            }
+            raw.get("unilateralPattern")?.let { e ->
+                val v = e.takeIf { it.isJsonPrimitive }?.let { UnilateralPattern.fromWire(it.asString) }
+                if (v == null) raw.remove("unilateralPattern") else raw.addProperty("unilateralPattern", v.rawValue)
+            }
         }
     }
 }

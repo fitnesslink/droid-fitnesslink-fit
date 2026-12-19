@@ -5,7 +5,14 @@ import com.fitnesslink.fit.model.EmomMath
 import com.fitnesslink.fit.model.IntervalMath
 import com.fitnesslink.fit.model.IntervalMode
 import com.fitnesslink.fit.model.ProgramMetric
+import com.fitnesslink.fit.model.TargetBasis
 import com.fitnesslink.fit.model.TaskRow
+import com.fitnesslink.fit.model.UnilateralCopy
+import com.fitnesslink.fit.model.basisSuffix
+import com.fitnesslink.fit.model.effectiveSideRestSeconds
+import com.fitnesslink.fit.model.effectiveSideTransitionSeconds
+import com.fitnesslink.fit.model.effectiveTargetBasis
+import com.fitnesslink.fit.model.isSequential
 import com.fitnesslink.fit.model.WorkoutTask
 import com.fitnesslink.fit.workouts.WorkoutTaskInputs
 import java.util.Locale
@@ -52,6 +59,23 @@ object ProgrammingSummary {
     /** "1 min rest between rounds"; null for 0. */
     fun restBetweenRounds(seconds: Int): String? = if (seconds <= 0) null else "${duration(seconds)} rest between rounds"
 
+    /** Group "Rest Between Exercises" (UE-04.1/2); null for 0. */
+    fun restBetweenExercises(seconds: Int): String? = if (seconds <= 0) null else "${duration(seconds)} rest between exercises"
+
+    /**
+     * Sequential side timing line for a card: "30 sec rest between sides" (reps) /
+     * "5 sec switch-side transition" (timed); null for 0.
+     */
+    fun sideTiming(task: WorkoutTask): String? {
+        if (!task.isSequential || task.effectiveTargetBasis != TargetBasis.PER_SIDE) return null
+        if (task.usesDuration) {
+            val t = task.effectiveSideTransitionSeconds
+            return if (t > 0) "${duration(t)} switch-side transition" else null
+        }
+        val r = task.effectiveSideRestSeconds
+        return if (r > 0) "${duration(r)} rest between sides" else null
+    }
+
     /** "1 min rest between cycles"; null for 0. */
     fun restBetweenCycles(seconds: Int): String? = if (seconds <= 0) null else "${duration(seconds)} rest between cycles"
 
@@ -84,7 +108,15 @@ object ProgrammingSummary {
                 ProgramMetric.REPS -> {
                     val r = if (perSet) range(task.setConfigs.map { it.reps }.filter { it > 0 })
                     else task.reps.takeIf { it > 0 }?.toString()
-                    if (r != null) out.add("$r ${if (r == "1") "rep" else "reps"}")
+                    // Unilateral Exercise PRD: "10 reps per side" / "20 total reps".
+                    if (r != null) {
+                        val noun = if (r == "1") "rep" else "reps"
+                        out.add(when (task.effectiveTargetBasis) {
+                            TargetBasis.PER_SIDE -> "$r $noun per side"
+                            TargetBasis.TOTAL -> "$r total $noun"
+                            null -> "$r $noun"
+                        })
+                    }
                 }
                 ProgramMetric.WEIGHT -> {
                     val w = if (perSet) rangeD(task.setConfigs.mapNotNull { it.weightKg }.filter { it > 0 })
@@ -97,10 +129,10 @@ object ProgrammingSummary {
                         if (ds.isNotEmpty()) {
                             val lo = ds.min()
                             val hi = ds.max()
-                            out.add(if (lo == hi) duration(lo) else "${duration(lo)}–${duration(hi)}")
+                            out.add((if (lo == hi) duration(lo) else "${duration(lo)}–${duration(hi)}") + task.basisSuffix)
                         }
                     } else {
-                        task.durationSeconds?.takeIf { it > 0 }?.let { out.add(duration(it)) }
+                        task.durationSeconds?.takeIf { it > 0 }?.let { out.add(duration(it) + task.basisSuffix) }
                     }
                 }
                 ProgramMetric.DISTANCE -> {
@@ -155,12 +187,12 @@ object ProgrammingSummary {
 
     /** Shared educational descriptions (PRD §33.3). Tabata adapts when the timing is customised so it never contradicts the programming. */
     fun blockDescription(kind: BlockKind, customizedTabata: Boolean = false): String = when (kind) {
-        BlockKind.SUPERSET -> "Perform both exercises back-to-back, then rest before repeating."
-        BlockKind.CIRCUIT -> "Perform all exercises in sequence, then rest before beginning the next round."
+        BlockKind.SUPERSET -> UnilateralCopy.SUPERSET_HELPER
+        BlockKind.CIRCUIT -> UnilateralCopy.CIRCUIT_HELPER
         BlockKind.TABATA ->
             if (customizedTabata) "Modified Tabata protocol. Traditional Tabata uses 8 rounds of 20 sec work and 10 sec recovery."
             else "Alternate short work and recovery intervals. Traditional Tabata uses eight rounds of 20 seconds of work and 10 seconds of recovery."
-        BlockKind.HIIT -> "Alternate high-intensity work intervals with programmed recovery periods."
+        BlockKind.HIIT -> UnilateralCopy.HIIT_HELPER
         BlockKind.EMOM -> "Complete the assigned exercise at the beginning of each interval and recover during the remaining time."
         BlockKind.AMRAP -> "Complete as many rounds or repetitions as possible within the programmed duration."
     }
@@ -192,6 +224,7 @@ object ProgrammingSummary {
             BlockKind.SUPERSET, BlockKind.CIRCUIT, null -> {
                 val rounds = maxOf(1, lead.rounds ?: (if (row.totalRounds > 0) row.totalRounds else maxOf(1, lead.sets)))
                 val parts = mutableListOf(plural(rounds, "round"))
+                restBetweenExercises(lead.exerciseRestSeconds ?: 0)?.let(parts::add)
                 restBetweenRounds(lead.roundRestSeconds ?: 0)?.let(parts::add)
                 parts.joinToString(SEPARATOR)
             }

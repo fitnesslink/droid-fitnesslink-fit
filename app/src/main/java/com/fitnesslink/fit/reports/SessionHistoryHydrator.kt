@@ -1,5 +1,7 @@
 package com.fitnesslink.fit.reports
 
+import com.fitnesslink.fit.model.ExerciseSide
+import com.fitnesslink.fit.model.LogicalSetCount
 import android.util.Log
 import com.fitnesslink.fit.model.WorkoutSession
 import com.fitnesslink.fit.model.api.Rpe
@@ -127,7 +129,7 @@ object SessionHistoryHydrator {
             for (entry in history) {
                 val taskKey = entry.workoutTaskId.lowercase(Locale.US)
                 DatabaseManager.insertSessionHistory(
-                    id = DatabaseManager.sessionHistoryRowId(session.id, entry.workoutTaskId, entry.set ?: 1),
+                    id = DatabaseManager.sessionHistoryRowId(session.id, entry.workoutTaskId, entry.set ?: 1, ExerciseSide.fromWire(entry.side)),
                     workoutSessionId = session.id,
                     workoutTaskId = entry.workoutTaskId,
                     workoutId = entry.workoutId,
@@ -141,7 +143,8 @@ object SessionHistoryHydrator {
                     taskName = nameByTask[taskKey] ?: "",
                     movementId = movementByTask[taskKey],
                     distance = entry.distance,
-                    distanceUnit = entry.distanceUnit
+                    distanceUnit = entry.distanceUnit,
+                    side = ExerciseSide.fromWire(entry.side)
                 )
             }
             inserted++
@@ -208,6 +211,10 @@ object SessionHistoryHydrator {
         val start = session.startDate
         val end = session.completionDate
         val duration = if (start != null && end != null) ((end.time - start.time) / 1000L).toInt().coerceAtLeast(0) else 0
-        return DerivedStats(distinctTasks.size, performedHistory.size, totalReps, totalWeight, duration)
+        // Unilateral Exercise PRD (UE-09.1): a Right + Left pair is one logical set; a lone side is partial.
+        val logicalSets = LogicalSetCount.completed(performedHistory.map {
+            LogicalSetCount.Row(taskId = it.workoutTaskId, set = it.set ?: 1, side = ExerciseSide.fromWire(it.side), completed = true)
+        })
+        return DerivedStats(distinctTasks.size, logicalSets, totalReps, totalWeight, duration)
     }
 }

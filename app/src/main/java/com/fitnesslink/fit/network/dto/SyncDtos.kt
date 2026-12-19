@@ -115,7 +115,9 @@ data class LogHistoryRequest(
     val reps: Int,
     @SerializedName("set") val setNumber: Int,
     val intervalSeconds: Int?,
-    val weightLifted: Double?
+    val weightLifted: Double?,
+    /** Unilateral Exercise PRD: "right" | "left" on a sequential set half; omitted otherwise. */
+    val side: String? = null
 )
 
 data class GoalProgressRequest(

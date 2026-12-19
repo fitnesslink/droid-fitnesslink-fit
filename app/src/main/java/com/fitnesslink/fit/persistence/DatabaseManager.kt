@@ -56,7 +56,7 @@ object DatabaseManager {
 
     // MARK: - Schema
 
-    private const val DB_VERSION = 14
+    private const val DB_VERSION = 15
 
     private class DatabaseHelper(context: Context) :
         SQLiteOpenHelper(context, "fitnesslink.db", null, DB_VERSION) {
@@ -78,6 +78,7 @@ object DatabaseManager {
             if (old < 12) migrateToV12(db)
             if (old < 13) migrateToV13(db)
             if (old < 14) migrateToV14(db)
+            if (old < 15) migrateToV15(db)
         }
     }
 
@@ -95,6 +96,7 @@ object DatabaseManager {
         migrateToV12(db)
         migrateToV13(db)
         migrateToV14(db)
+        migrateToV15(db)
     }
 
     private fun createAllTables(db: SQLiteDatabase) {
@@ -377,6 +379,17 @@ object DatabaseManager {
      * fields (targetRpe, resistance, intervalSequence, programmedMetrics,
      * set-config targetRpe) ride inside `phasesJson` and need no column.
      */
+    /**
+     * Unilateral Exercise PRD (iOS V51): exercise classification on the cached library (so Add
+     * Exercise inherits it offline) and the Right / Left side of a sequential set half on history
+     * rows. NULL = legacy / not sided.
+     */
+    private fun migrateToV15(db: SQLiteDatabase) {
+        addColumn(db, "movements", "laterality TEXT")
+        addColumn(db, "movements", "unilateralPattern TEXT")
+        addColumn(db, "workout_session_history", "side TEXT")
+    }
+
     private fun migrateToV14(db: SQLiteDatabase) {
         addColumn(db, "workouts", "trainingFocus TEXT")
     }
@@ -927,7 +940,10 @@ object DatabaseManager {
     // MARK: - Session history
 
     /** Deterministic id for a per-set history row so live logging never duplicates. */
-    fun sessionHistoryRowId(sessionId: String, taskId: String, setNumber: Int): String = "${lc(sessionId)}-${lc(taskId)}-$setNumber"
+    fun sessionHistoryRowId(sessionId: String, taskId: String, setNumber: Int, side: ExerciseSide? = null): String {
+        val base = "${lc(sessionId)}-${lc(taskId)}-$setNumber"
+        return if (side != null) "$base-${side.rawValue}" else base
+    }
 
     fun insertSessionHistory(
         id: String, workoutSessionId: String, workoutTaskId: String,
@@ -935,7 +951,8 @@ object DatabaseManager {
         logDate: Long, reps: Int?, setNumber: Int?,
         intervalSeconds: Int?, weightLifted: Double?, taskName: String,
         movementId: String? = null, distance: Double? = null, distanceUnit: String? = null,
-        setRpe: Int? = null, speedMph: Double? = null, incline: Double? = null
+        setRpe: Int? = null, speedMph: Double? = null, incline: Double? = null,
+        side: ExerciseSide? = null
     ) {
         db().insertWithOnConflict("workout_session_history", null, ContentValues().apply {
             put("id", id); put("workoutSessionId", lc(workoutSessionId))
@@ -954,6 +971,8 @@ object DatabaseManager {
             if (setRpe != null && setRpe in 1..10) put("setRpe", setRpe) else putNull("setRpe")
             if (speedMph != null && speedMph > 0) put("speedMph", speedMph) else putNull("speedMph")
             if (incline != null && incline > 0) put("incline", incline) else putNull("incline")
+            // Unilateral Exercise PRD (V15): Right / Left half of a sequential set.
+            if (side != null) put("side", side.rawValue) else putNull("side")
         }, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
@@ -963,19 +982,20 @@ object DatabaseManager {
         reps: Int, weightLbs: Double?, taskName: String, durationSeconds: Int? = null,
         movementId: String? = null, distance: Double? = null, distanceUnit: String? = null,
         setRpe: Int? = null, speedMph: Double? = null, incline: Double? = null,
-        logDate: Long = System.currentTimeMillis()
+        logDate: Long = System.currentTimeMillis(), side: ExerciseSide? = null
     ) {
         insertSessionHistory(
-            id = sessionHistoryRowId(sessionId, taskId, setNumber), workoutSessionId = sessionId,
+            id = sessionHistoryRowId(sessionId, taskId, setNumber, side), workoutSessionId = sessionId,
             workoutTaskId = taskId, workoutId = workoutId, programId = null, userId = userId,
             logDate = logDate, reps = reps, setNumber = setNumber, intervalSeconds = durationSeconds,
             weightLifted = weightLbs, taskName = taskName, movementId = movementId,
-            distance = distance, distanceUnit = distanceUnit, setRpe = setRpe, speedMph = speedMph, incline = incline
+            distance = distance, distanceUnit = distanceUnit, setRpe = setRpe, speedMph = speedMph, incline = incline,
+            side = side
         )
     }
 
-    fun deleteSessionHistoryEntry(sessionId: String, taskId: String, setNumber: Int) {
-        db().delete("workout_session_history", "id=?", arrayOf(sessionHistoryRowId(sessionId, taskId, setNumber)))
+    fun deleteSessionHistoryEntry(sessionId: String, taskId: String, setNumber: Int, side: ExerciseSide? = null) {
+        db().delete("workout_session_history", "id=?", arrayOf(sessionHistoryRowId(sessionId, taskId, setNumber, side)))
     }
 
     data class SessionLogs(val logs: Map<String, Map<Int, TaskSetConfig>>, val completed: Set<String>)
@@ -984,16 +1004,30 @@ object DatabaseManager {
     fun loadSessionLogs(sessionId: String): SessionLogs {
         val logs = mutableMapOf<String, MutableMap<Int, TaskSetConfig>>()
         db().rawQuery(
-            "SELECT workoutTaskId, setNumber, reps, weightLifted, intervalSeconds, distance, distanceUnit, setRpe, speedMph, incline FROM workout_session_history WHERE LOWER(workoutSessionId)=?",
+            "SELECT workoutTaskId, setNumber, reps, weightLifted, intervalSeconds, distance, distanceUnit, setRpe, speedMph, incline, side FROM workout_session_history WHERE LOWER(workoutSessionId)=?",
             arrayOf(lc(sessionId))
         ).use { c ->
+            // Unilateral Exercise PRD: Right / Left rows of one set merge into the set's log only
+            // when both halves are present.
+            val sided = mutableMapOf<String, MutableMap<Int, MutableMap<ExerciseSide, TaskSetConfig>>>()
             while (c.moveToNext()) {
                 val setNumber = c.intOrNull(1) ?: continue
-                logs.getOrPut(c.str(0)) { mutableMapOf() }[setNumber] = TaskSetConfig(
+                val config = TaskSetConfig(
                     setNumber = setNumber, reps = c.intOrNull(2) ?: 0, weightKg = c.doubleOrNull(3),
                     durationSeconds = c.intOrNull(4), distance = c.doubleOrNull(5), distanceUnit = c.strOrNull(6),
                     rpe = c.intOrNull(7), speedMph = c.doubleOrNull(8), incline = c.doubleOrNull(9)
                 )
+                val side = ExerciseSide.fromWire(c.strOrNull(10))
+                if (side != null) {
+                    sided.getOrPut(c.str(0)) { mutableMapOf() }.getOrPut(setNumber) { mutableMapOf() }[side] = config
+                    continue
+                }
+                logs.getOrPut(c.str(0)) { mutableMapOf() }[setNumber] = config
+            }
+            for ((taskId, sets) in sided) for ((setNumber, halves) in sets) {
+                val r = halves[ExerciseSide.RIGHT] ?: continue
+                val l = halves[ExerciseSide.LEFT] ?: continue
+                logs.getOrPut(taskId) { mutableMapOf() }[setNumber] = SideLogMerge.combined(r, l, setNumber, r.rpe ?: l.rpe)
             }
         }
         val completed = db().rawQuery("SELECT completedTaskIds FROM workout_sessions WHERE LOWER(id)=?", arrayOf(lc(sessionId))).use { c ->
@@ -1908,7 +1942,7 @@ object DatabaseManager {
     // MARK: - Movements
 
     private const val MOVEMENT_COLUMNS = "m.id, m.name, COALESCE(m.description,''), m.isFavorite, m.imageId, m.thumbnailId, m.videoId, m.phoneVideoId, " +
-        "m.contributorId, m.sharedByUserId, m.createdAt, m.sortIndex"
+        "m.contributorId, m.sharedByUserId, m.createdAt, m.sortIndex, m.laterality, m.unilateralPattern"
 
     private fun readMovement(c: Cursor): MovementLibraryItem {
         val id = c.str(0)
@@ -1916,7 +1950,8 @@ object DatabaseManager {
             id = id, name = c.str(1), description = c.str(2), anatomyIds = anatomyIds(id), equipmentIds = equipmentIds(id),
             isFavorite = c.bool(3), imageId = c.strOrNull(4), thumbnailId = c.strOrNull(5), videoId = c.strOrNull(6),
             phoneVideoId = c.strOrNull(7), contributorId = c.strOrNull(8), sharedByUserId = c.strOrNull(9),
-            createdAt = c.dateOrNull(10), sortIndex = c.intOrNull(11)
+            createdAt = c.dateOrNull(10), sortIndex = c.intOrNull(11),
+            classification = MovementClassification(Laterality.fromWire(c.strOrNull(12)), UnilateralPattern.fromWire(c.strOrNull(13)))
         )
     }
 
@@ -2017,7 +2052,9 @@ object DatabaseManager {
         anatomyIds: List<String> = emptyList(), equipmentIds: List<String> = emptyList(),
         imageId: String? = null, thumbnailId: String? = null, videoId: String? = null,
         contributorId: String? = null, sharedByUserId: String? = null, phoneVideoId: String? = null,
-        createdAt: Date? = null, summary: String? = null, statusId: String? = null
+        createdAt: Date? = null, summary: String? = null, statusId: String? = null,
+        /** Unilateral PRD: null = caller has no classification — keep what the cache holds. */
+        classification: MovementClassification? = null
     ) {
         val cached = db().rawQuery("SELECT isFavorite, sortIndex, createdAt, id FROM movements WHERE LOWER(id)=?", arrayOf(lc(id)))
             .use { c -> if (c.moveToFirst()) Triple(c.bool(0), c.intOrNull(1), c.longOrNull(2)) else null }
@@ -2029,6 +2066,10 @@ object DatabaseManager {
             put("isDeleted", 0); putBool("isFavorite", cached?.first ?: false)
             putOpt("sortIndex", cached?.second); putOpt("createdAt", createdAt?.time ?: cached?.third)
             putOpt("summary", summary)
+            if (classification != null) {
+                putOpt("laterality", classification.laterality?.rawValue)
+                putOpt("unilateralPattern", classification.pattern?.rawValue)
+            }
         }
         upsert("movements", "id", if (cached != null) existingId("movements", id) else lc(id), values)
         replaceMovementAnatomy(id, anatomyIds)
@@ -2041,7 +2082,8 @@ object DatabaseManager {
         imageId = m.imageId?.toString(), thumbnailId = m.thumbnailId?.toString(), videoId = m.videoId?.toString(),
         contributorId = m.contributorId?.toString(), sharedByUserId = m.sharedByUserId?.toString(),
         phoneVideoId = m.phoneVideoId?.toString(), createdAt = m.audit?.timestamp, summary = m.summary,
-        statusId = m.statusId?.toString()
+        statusId = m.statusId?.toString(),
+        classification = m.laterality?.let { m.classification }
     ).also { if (m.isFavorite == true) setMovementFavorite(m.id.toString(), true) }
 
     fun deleteMovement(id: String) = transaction {

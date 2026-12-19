@@ -75,7 +75,9 @@ data class SessionHistoryLogRequest(
     val status: String? = null,
     val metricsLogged: Boolean? = null,
     val distance: Double? = null,
-    val distanceUnit: String? = null
+    val distanceUnit: String? = null,
+    /** Unilateral Exercise PRD: "right" | "left" for the halves of a sequential set (both share `set`); null otherwise. */
+    val side: String? = null
 )
 
 /** One logged set from `GET /sessions/{id}/history` (`SessionEntryDto`). */
@@ -92,7 +94,9 @@ data class SessionHistoryEntry(
     val status: String? = null,
     val metricsLogged: Boolean? = null,
     val distance: Double? = null,
-    val distanceUnit: String? = null
+    val distanceUnit: String? = null,
+    /** "right" | "left" on a sequential set half; null otherwise. */
+    val side: String? = null
 ) {
     val hasLoggedMetrics: Boolean
         get() = metricsLogged ?: (reps != null || weightLifted != null || intervalSeconds != null || distance != null)

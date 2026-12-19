@@ -61,7 +61,22 @@ import coil.compose.AsyncImage
 import com.fitnesslink.fit.media.MediaRef
 import com.fitnesslink.fit.media.MediaUploadCoordinator
 import com.fitnesslink.fit.media.UploadState
+import com.fitnesslink.fit.model.Laterality
+import com.fitnesslink.fit.model.MovementClassification
 import com.fitnesslink.fit.model.MovementLibraryItem
+import com.fitnesslink.fit.model.UnilateralCopy
+import com.fitnesslink.fit.model.UnilateralPattern
+import com.fitnesslink.fit.ui.theme.OrangeTheme
+import androidx.compose.foundation.border
+import androidx.compose.material.icons.filled.RadioButtonChecked
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import com.fitnesslink.fit.movements.MovementStore
 import com.fitnesslink.fit.ui.movements.ClassificationGroup
 import com.fitnesslink.fit.ui.movements.ClassificationPickerView
@@ -160,6 +175,13 @@ fun MovementCreateForm(
     var isSaving by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf<String?>(null) }
     var picker by remember { mutableStateOf<FormPicker?>(null) }
+    // Unilateral Exercise PRD (UE-02.2): toggle OFF = Not Applicable; ON
+    // requires Sequential or Alternating before Create / Save.
+    var isUnilateral by remember { mutableStateOf(editing?.laterality == Laterality.UNILATERAL) }
+    var pattern by remember { mutableStateOf(if (editing?.laterality == Laterality.UNILATERAL) editing.unilateralPattern else null) }
+    var showExecutionInfo by remember { mutableStateOf(false) }
+    val executionIsValid = !isUnilateral || pattern != null
+    val classification = MovementClassification.personal(isUnilateral, pattern)
 
     var thumbUri by remember { mutableStateOf<Uri?>(null) }
     var thumbError by remember { mutableStateOf<String?>(null) }
@@ -175,7 +197,7 @@ fun MovementCreateForm(
     }
 
     fun create() {
-        if (name.isBlank() || isSaving) return
+        if (name.isBlank() || isSaving || !executionIsValid) return
         isSaving = true
         saveError = null
         scope.launch {
@@ -197,7 +219,8 @@ fun MovementCreateForm(
                         anatomyIds = selectedAnatomyIds.toList(),
                         equipmentIds = selectedEquipmentIds.toList(),
                         imageId = uploadedImageId,
-                        uploadId = formVideo.uploadId
+                        uploadId = formVideo.uploadId,
+                        classification = classification
                     )
                 )
                 onCreated(result.item)
@@ -217,7 +240,7 @@ fun MovementCreateForm(
      */
     fun save() {
         val base = editing ?: return
-        if (name.isBlank() || isSaving) return
+        if (name.isBlank() || isSaving || !executionIsValid) return
         isSaving = true
         saveError = null
         scope.launch {
@@ -239,6 +262,11 @@ fun MovementCreateForm(
                     anatomyIds = selectedAnatomyIds.mapNotNull { runCatching { java.util.UUID.fromString(it) }.getOrNull() },
                     equipmentIds = selectedEquipmentIds.mapNotNull { runCatching { java.util.UUID.fromString(it) }.getOrNull() }
                 )
+                // An unclassified exercise left with the toggle off stays as it was
+                // (the toggle didn't change); otherwise write the toggle state.
+                if (isUnilateral || base.laterality != null) {
+                    updated = updated.copy(laterality = classification.laterality, unilateralPattern = classification.pattern)
+                }
                 try {
                     MovementStore.update(updated)
                 } catch (e: Exception) {
@@ -293,11 +321,12 @@ fun MovementCreateForm(
                 title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = FLTheme.colors.textPrimary,
                 modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center
             )
-            TextButton(onClick = { if (isEditing) save() else create() }, enabled = name.isNotBlank() && !isSaving) {
+            val canSave = name.isNotBlank() && executionIsValid
+            TextButton(onClick = { if (isEditing) save() else create() }, enabled = canSave && !isSaving) {
                 if (isSaving) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = FLPrimary)
                 } else {
-                    Text(if (isEditing) "Save" else "Create", fontWeight = FontWeight.SemiBold, color = if (name.isNotBlank()) FLPrimary else FLTheme.colors.textTertiary)
+                    Text(if (isEditing) "Save" else "Create", fontWeight = FontWeight.SemiBold, color = if (canSave) FLPrimary else FLTheme.colors.textTertiary)
                 }
             }
         }
@@ -379,6 +408,14 @@ fun MovementCreateForm(
                 NavigationRow("Select equipment", if (selectedEquipmentIds.isEmpty()) "None" else "${selectedEquipmentIds.size} selected") { picker = FormPicker.EQUIPMENT }
             }
 
+            ExerciseExecutionSection(
+                isUnilateral = isUnilateral,
+                onUnilateralChange = { on -> isUnilateral = on; if (!on) pattern = null },
+                pattern = pattern,
+                onPattern = { pattern = it },
+                onInfo = { showExecutionInfo = true }
+            )
+
             FormSectionHeader("Form Video")
             FormCard { FormVideoSlot(model = formVideo) }
             if (isEditing && (editing?.videoId != null || editing?.phoneVideoId != null)) {
@@ -390,6 +427,90 @@ fun MovementCreateForm(
 
             saveError?.let { Text(it, fontSize = 12.sp, color = FLTheme.colors.danger, modifier = Modifier.padding(horizontal = 20.dp)) }
         }
+    }
+
+    if (showExecutionInfo) {
+        AlertDialog(
+            onDismissRequest = { showExecutionInfo = false },
+            title = { Text("Exercise Execution") },
+            text = { Text(UnilateralCopy.EXECUTION_INFO) },
+            confirmButton = { TextButton(onClick = { showExecutionInfo = false }) { Text("OK", color = FLPrimary) } }
+        )
+    }
+}
+
+// MARK: - Exercise Execution (Unilateral Exercise PRD UE-02.2)
+
+/**
+ * One "Unilateral Exercise" toggle; ON reveals the required Sequential /
+ * Alternating choice (UE-UI-001A–E). Personal exercises only ever store Not
+ * Applicable (toggle off) or Unilateral + pattern. Port of iOS `ExerciseExecutionSection`.
+ */
+@Composable
+private fun ExerciseExecutionSection(
+    isUnilateral: Boolean,
+    onUnilateralChange: (Boolean) -> Unit,
+    pattern: UnilateralPattern?,
+    onPattern: (UnilateralPattern) -> Unit,
+    onInfo: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp)
+    ) {
+        Text("EXERCISE EXECUTION", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = FLTheme.colors.textSecondary)
+        Icon(
+            Icons.Outlined.Info, contentDescription = "About exercise execution", tint = FLPrimary,
+            modifier = Modifier.size(16.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onInfo)
+        )
+    }
+    FormCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Unilateral Exercise", fontSize = 15.sp, color = FLTheme.colors.textPrimary)
+                Text("Enable if the exercise is performed one side at a time.", fontSize = 12.sp, color = FLTheme.colors.textSecondary)
+            }
+            Switch(checked = isUnilateral, onCheckedChange = onUnilateralChange, colors = SwitchDefaults.colors(checkedTrackColor = FLPrimary))
+        }
+        if (isUnilateral) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 10.dp)) {
+                Text("Execution Pattern", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = FLTheme.colors.textSecondary)
+                UnilateralPattern.entries.forEach { option ->
+                    PatternCard(option, selected = pattern == option) { onPattern(option) }
+                }
+                if (pattern == null) {
+                    Text("Choose Sequential or Alternating to continue.", fontSize = 12.sp, color = OrangeTheme)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PatternCard(option: UnilateralPattern, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .border(
+                if (selected) 1.5.dp else 1.dp,
+                if (selected) FLPrimary else FLTheme.colors.textSecondary.copy(alpha = 0.3f),
+                RoundedCornerShape(10.dp)
+            )
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .semantics(mergeDescendants = true) { this.selected = selected }
+            .padding(10.dp)
+    ) {
+        Icon(
+            if (selected) Icons.Filled.RadioButtonChecked else Icons.Filled.RadioButtonUnchecked,
+            contentDescription = null, tint = if (selected) FLPrimary else FLTheme.colors.textSecondary, modifier = Modifier.size(22.dp)
+        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(option.title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = FLTheme.colors.textPrimary)
+            Text(option.helper, fontSize = 12.sp, color = FLTheme.colors.textSecondary)
+        }
+        SidePatternBadge(option, highlighted = selected)
     }
 }
 

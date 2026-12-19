@@ -366,7 +366,10 @@ object MovementStore {
         /** MediaAsset id of the still image; rides the create as both `imageId` and `thumbnailId`. */
         val imageId: String? = null,
         /** `MediaUploadCoordinator` upload id of the form video, attached once Ready. */
-        val uploadId: String? = null
+        val uploadId: String? = null,
+        /** Unilateral Exercise PRD UE-02.2: personal exercises store Not Applicable or Unilateral + pattern. */
+        val classification: com.fitnesslink.fit.model.MovementClassification =
+            com.fitnesslink.fit.model.MovementClassification(com.fitnesslink.fit.model.Laterality.NOT_APPLICABLE, null)
     )
 
     data class CreateResult(val movementId: String, val createdOnServer: Boolean, val item: MovementLibraryItem)
@@ -430,7 +433,7 @@ object MovementStore {
                 id = movementId, name = input.name, description = input.description,
                 anatomyIds = input.anatomyIds, equipmentIds = input.equipmentIds,
                 imageId = input.imageId, thumbnailId = input.imageId, contributorId = null,
-                createdAt = Date()
+                createdAt = Date(), classification = input.classification
             )
             if (!createdOnServer) {
                 DatabaseManager.enqueuePendingMovementCreate(movementId, gson.toJson(request), input.uploadId)
@@ -443,7 +446,7 @@ object MovementStore {
             anatomyIds = input.anatomyIds.map { it.lowercase(Locale.US) },
             equipmentIds = input.equipmentIds.map { it.lowercase(Locale.US) },
             isFavorite = false, imageId = input.imageId, thumbnailId = input.imageId,
-            contributorId = null, createdAt = Date()
+            contributorId = null, createdAt = Date(), classification = input.classification
         )
         return CreateResult(movementId, createdOnServer, item)
     }
@@ -456,7 +459,9 @@ object MovementStore {
         anatomyIds = input.anatomyIds.map { it.lowercase(Locale.US) },
         equipmentIds = input.equipmentIds.map { it.lowercase(Locale.US) },
         imageId = input.imageId?.lowercase(Locale.US),
-        thumbnailId = input.imageId?.lowercase(Locale.US)
+        thumbnailId = input.imageId?.lowercase(Locale.US),
+        laterality = input.classification.laterality?.rawValue,
+        unilateralPattern = input.classification.pattern?.rawValue
     )
 
     /**
@@ -508,7 +513,9 @@ object MovementStore {
             imageId = m.imageId?.toString(), thumbnailId = m.thumbnailId?.toString(), videoId = m.videoId?.toString(),
             contributorId = m.contributorId?.toString(), sharedByUserId = m.sharedByUserId?.toString(),
             phoneVideoId = m.phoneVideoId?.toString(), createdAt = m.audit?.timestamp, summary = m.summary,
-            statusId = m.statusId?.toString()
+            statusId = m.statusId?.toString(),
+            // Unilateral PRD: only overwrite the cached classification when the server sent one.
+            classification = m.laterality?.let { m.classification }
         )
         if (m.isFavorite == true) DatabaseManager.setMovementFavorite(m.id.toString(), true)
     }

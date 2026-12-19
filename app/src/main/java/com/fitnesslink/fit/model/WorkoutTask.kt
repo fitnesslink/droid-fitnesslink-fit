@@ -177,7 +177,29 @@ data class WorkoutTask(
      * ("reps,weight"); the [Adapter] converts both ways, so the cache JSON
      * carries the same CSV shape.
      */
-    val programmedMetrics: List<ProgramMetric>? = null
+    val programmedMetrics: List<ProgramMetric>? = null,
+
+    // MARK: - Unilateral Exercise PRD (UE-01..UE-04)
+
+    /**
+     * Snapshot of the exercise classification taken when the exercise was added / replaced.
+     * null = legacy task saved before the PRD: executed exactly as written (no sides).
+     */
+    val laterality: Laterality? = null,
+    val unilateralPattern: UnilateralPattern? = null,
+    /** Whether reps / duration (and per-set configs) are per side or the total. null = pattern default. */
+    val targetBasis: TargetBasis? = null,
+    /** Sequential rep-based rest between Right and Left (null = 0 s). */
+    val sideRestSeconds: Int? = null,
+    /** Sequential timed switch-side transition (null = 5 s). */
+    val sideTransitionSeconds: Int? = null,
+    /** Sequential exercise inside HIIT / Tabata / EMOM (null = mode default). */
+    val sideExecution: SideExecution? = null,
+    /** Superset / circuit LEAD: Rest Between Exercises within a round (null = 0). */
+    val exerciseRestSeconds: Int? = null,
+    /** The library's CURRENT classification (read-only) — Replace Exercise compatibility only. */
+    val movementLaterality: Laterality? = null,
+    val movementUnilateralPattern: UnilateralPattern? = null
 ) {
     /**
      * Between-sets rest for an interval lead: the dedicated column when
@@ -352,6 +374,12 @@ data class WorkoutTask(
         }
 
         companion object {
+            private fun normalizeEnumKey(raw: JsonObject, key: String, map: (String) -> String?) {
+                val element = raw.get(key) ?: return
+                val v = element.takeIf { it.isJsonPrimitive }?.let { map(it.asString) }
+                if (v == null) raw.remove(key) else raw.addProperty(key, v)
+            }
+
             /**
              * `programmedMetrics`: CSV string (wire / cache) or array → array
              * of known keys; empty → removed (derive). `intervalSequence`:
@@ -370,6 +398,14 @@ data class WorkoutTask(
                     if (keys == null) raw.remove("programmedMetrics")
                     else raw.add("programmedMetrics", JsonArray().apply { keys.forEach { add(it.key) } })
                 }
+                // Unilateral Exercise PRD: any casing / "not applicable" spellings → raw values;
+                // unknown values are dropped (legacy semantics) rather than failing the decode.
+                normalizeEnumKey(raw, "laterality") { Laterality.fromWire(it)?.rawValue }
+                normalizeEnumKey(raw, "movementLaterality") { Laterality.fromWire(it)?.rawValue }
+                normalizeEnumKey(raw, "unilateralPattern") { UnilateralPattern.fromWire(it)?.rawValue }
+                normalizeEnumKey(raw, "movementUnilateralPattern") { UnilateralPattern.fromWire(it)?.rawValue }
+                normalizeEnumKey(raw, "targetBasis") { TargetBasis.fromWire(it)?.rawValue }
+                normalizeEnumKey(raw, "sideExecution") { SideExecution.fromWire(it)?.rawValue }
                 raw.get("intervalSequence")?.let { element ->
                     val seq = element.takeIf { it.isJsonPrimitive }?.let { IntervalSequence.fromWire(it.asString) }
                     if (seq == null) raw.remove("intervalSequence") else raw.addProperty("intervalSequence", seq.rawValue)

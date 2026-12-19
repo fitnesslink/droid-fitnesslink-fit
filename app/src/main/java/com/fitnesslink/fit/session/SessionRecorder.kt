@@ -72,12 +72,12 @@ object SessionRecorder {
 
         for (s in performed) {
             DatabaseManager.insertSessionHistory(
-                id = DatabaseManager.sessionHistoryRowId(sessionId, s.task.id, s.setNumber),
+                id = DatabaseManager.sessionHistoryRowId(sessionId, s.task.id, s.setNumber, s.side),
                 workoutSessionId = sessionId, workoutTaskId = s.task.id, workoutId = workoutId, programId = null,
                 userId = userId, logDate = now, reps = s.reps, setNumber = s.setNumber,
                 intervalSeconds = s.intervalSeconds, weightLifted = s.weightLbs, taskName = s.task.name,
                 movementId = s.task.movementId, distance = s.distance?.value, distanceUnit = s.distance?.unit?.rawValue,
-                setRpe = s.setRpe, speedMph = s.speedMph, incline = s.incline
+                setRpe = s.setRpe, speedMph = s.speedMph, incline = s.incline, side = s.side
             )
         }
 

@@ -54,6 +54,18 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Info
+import com.fitnesslink.fit.model.UnilateralCopy
+import com.fitnesslink.fit.model.isSequential
+import com.fitnesslink.fit.model.isUnilateralExecution
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -186,6 +198,7 @@ fun UniversalLogSheet(
     var notesExpanded by remember { mutableStateOf(false) }
     var exerciseRPE by remember(task.id) { mutableStateOf(initialNote?.rpe) }
     var notes by remember(task.id) { mutableStateOf(initialNote?.trainingLog ?: "") }
+    var helperExpanded by remember { mutableStateOf(false) }
 
     fun changed() { revision += 1; onChange() }
 
@@ -253,6 +266,27 @@ fun UniversalLogSheet(
 
     fun close() { focusManager.clearFocus(); onDismiss() }
 
+    /**
+     * Unilateral Exercise PRD (UE-05.7): Done saves the complete entries — every row whose visible
+     * metrics all hold values the user entered or accepted is completed; untouched suggestions are not saved.
+     */
+    fun saveCompleteEntries() {
+        if (!task.isUnilateralExecution) return
+        val required = profile.defaults.filter { visibleMetrics.contains(it) }
+        if (task.isSequential) {
+            session.completeConfirmedSides(task, required)
+        } else {
+            for (n in setNumbers) {
+                if (session.isSetCompleted(task.id, n)) continue
+                if (!session.progress.isUserModified(task.id, n)) continue
+                val v = session.progress.draft(task.id, n) ?: continue
+                if (!required.all { UniversalSetValues.value(it, v) != null }) continue
+                session.toggleSetCompletion(task, n)
+            }
+        }
+        changed()
+    }
+
     ModalBottomSheet(onDismissRequest = { close() }, sheetState = sheetState, containerColor = FLTheme.colors.background, contentColor = FLTheme.colors.textPrimary) {
         if (showHistory) {
             BackHandler { showHistory = false }
@@ -290,8 +324,10 @@ fun UniversalLogSheet(
                 performanceCards(task, profile, visibleMetrics, summary, session.sessionId).forEach { PerformanceCard(it, Modifier.weight(1f)) }
             }
 
-            // C. Set table (§3.1 C, §3.3)
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // C. Set table (§3.1 C, §3.3); sequential unilateral work logs Right / Left rows (UE-05).
+            if (task.isSequential) {
+                SequentialSetTable(task, visibleMetrics, cardio, revision, onChange = { changed() })
+            } else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("${unit}s ($setCount)", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = FLTheme.colors.textPrimary)
                 // One horizontal scroll position shared by every row's metric area, so the metric
                 // columns scroll together while Set (left) and circle / ⋯ (right) stay fixed.
@@ -302,7 +338,7 @@ fun UniversalLogSheet(
                         MetricArea(hScroll) {
                             visibleMetrics.forEach { metric ->
                                 val removable = session.addedMetrics(task.id).contains(metric) && !profile.defaults.contains(metric)
-                                HeaderCell(metric.header, MetricColumnWidth, TextAlign.Center,
+                                HeaderCell(UnilateralLogText.header(metric, task), MetricColumnWidth, TextAlign.Center,
                                     if (removable) Modifier.clickable(onClickLabel = "Manage metrics") { showMetricSheet = true } else Modifier)
                             }
                             HeaderCell("RPE", RpeColumnWidth, TextAlign.Center)
@@ -342,12 +378,13 @@ fun UniversalLogSheet(
                                         } else {
                                             key(metric, revision) {
                                                 NumericMetricField(
-                                                    value = actual?.let { display(metric, it) },
-                                                    placeholder = target?.let { UniversalSetValues.formatNumber(display(metric, it)) } ?: "–",
+                                                    value = actual?.let { logDisplay(metric, it) },
+                                                    placeholder = target?.let { UniversalSetValues.formatNumber(logDisplay(metric, it)) } ?: "–",
+                                                    acceptValue = target?.let { logDisplay(metric, it) },
                                                     decimal = metric != LogMetric.REPS,
                                                     label = "$unit $n ${metric.title}",
                                                     onFocus = { activeSet = n; if (expandedRPESet != n) expandedRPESet = null },
-                                                    onCommit = { shown -> commit(n) { store(metric, shown, it) } }
+                                                    onCommit = { shown -> commit(n) { logStore(metric, shown, it) } }
                                                 )
                                             }
                                         }
@@ -398,6 +435,25 @@ fun UniversalLogSheet(
                 }
             }
 
+            // UE-05.7 helper below the sets: collapsed one line, expandable.
+            if (task.isUnilateralExecution) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Top,
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))
+                        .clickable(onClickLabel = if (helperExpanded) "Collapses the logging tips" else "Shows more logging tips") { helperExpanded = !helperExpanded }
+                ) {
+                    Icon(Icons.Outlined.Info, contentDescription = null, tint = FLTheme.colors.textSecondary, modifier = Modifier.size(14.dp).padding(top = 1.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(UnilateralCopy.LOG_HELPER_COLLAPSED, fontSize = 12.sp, color = FLTheme.colors.textSecondary)
+                        if (helperExpanded) Text(UnilateralCopy.LOG_HELPER_EXPANDED, fontSize = 12.sp, color = FLTheme.colors.textSecondary)
+                    }
+                    Icon(
+                        if (helperExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                        contentDescription = null, tint = FLTheme.colors.textSecondary, modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
             // D. Logging controls (§3.1 D)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedCapsuleButton("Add $unit", Modifier.weight(1f), icon = Icons.Filled.Add) {
@@ -436,7 +492,7 @@ fun UniversalLogSheet(
                 )
             }
 
-            PrimaryCapsuleButton("Done", height = 50) { close() }
+            PrimaryCapsuleButton("Done", height = 50) { saveCompleteEntries(); close() }
         }
     }
 
@@ -534,14 +590,14 @@ private fun performanceCards(
 }
 
 /** Stored value → the number shown in the user's units. */
-private fun display(metric: LogMetric, stored: Double): Double = when (metric) {
+internal fun logDisplay(metric: LogMetric, stored: Double): Double = when (metric) {
     LogMetric.WEIGHT -> WeightUnit.displayNumber(fromLbs = stored).toDoubleOrNull() ?: stored
     LogMetric.SPEED -> SpeedUnit.current.fromMph(stored)
     else -> stored
 }
 
 /** A number typed in the user's units → the stored set config. */
-private fun store(metric: LogMetric, shown: Double, c: TaskSetConfig): TaskSetConfig = when (metric) {
+internal fun logStore(metric: LogMetric, shown: Double, c: TaskSetConfig): TaskSetConfig = when (metric) {
     LogMetric.REPS -> c.copy(reps = shown.toInt())
     LogMetric.WEIGHT -> c.copy(weightKg = if (shown > 0) WeightUnit.storageLbs(fromDisplay = shown) else null)
     LogMetric.DURATION -> c.copy(durationSeconds = if (shown > 0) shown.toInt() else null)
@@ -557,13 +613,18 @@ private fun store(metric: LogMetric, shown: Double, c: TaskSetConfig): TaskSetCo
  * whole value so a prefilled number is easy to replace.
  */
 @Composable
-private fun NumericMetricField(
+internal fun NumericMetricField(
     value: Double?, placeholder: String, decimal: Boolean, label: String,
-    onFocus: () -> Unit, onCommit: (Double) -> Unit
+    onFocus: () -> Unit, onCommit: (Double) -> Unit,
+    /** The suggestion a double tap accepts (UE-05.7); null = none. */
+    acceptValue: Double? = null
 ) {
     var field by remember { mutableStateOf(TextFieldValue(value?.let(UniversalSetValues::formatNumber) ?: "")) }
     var focused by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
+    val currentField by rememberUpdatedState(field)
+    val currentAccept by rememberUpdatedState(acceptValue)
+    val currentCommit by rememberUpdatedState(onCommit)
 
     // External change (carry-forward, metric removal, unit normalising): show it unless the user is mid-edit here.
     LaunchedEffect(value) {
@@ -598,6 +659,28 @@ private fun NumericMetricField(
             .onFocusChanged { state ->
                 if (state.isFocused && !focused) onFocus()
                 focused = state.isFocused
+            }
+            // Double tap accepts the muted suggestion as an actual value (it does not complete the
+            // set); a single tap edits. Observed on the Initial pass so the field still gets focus.
+            .pointerInput(Unit) {
+                var lastUp = 0L
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val up = waitForUpOrCancellation(PointerEventPass.Initial) ?: return@awaitEachGesture
+                    val t = up.uptimeMillis
+                    if (t - lastUp <= viewConfiguration.doubleTapTimeoutMillis) {
+                        lastUp = 0L
+                        val accept = currentAccept
+                        if (currentField.text.isEmpty() && accept != null && accept > 0) {
+                            val text = UniversalSetValues.formatNumber(accept)
+                            field = TextFieldValue(text, TextRange(text.length))
+                            currentCommit(accept)
+                            focusManager.clearFocus()
+                        }
+                    } else {
+                        lastUp = t
+                    }
+                }
             }
             .semantics { contentDescription = label },
         decorationBox = { inner ->

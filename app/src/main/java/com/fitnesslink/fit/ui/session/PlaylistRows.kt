@@ -66,6 +66,9 @@ import com.fitnesslink.fit.model.RestType
 import com.fitnesslink.fit.model.TaskRow
 import com.fitnesslink.fit.model.WorkoutTask
 import com.fitnesslink.fit.session.ActiveWorkoutSession
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import com.fitnesslink.fit.session.EmomPlaylist
 import com.fitnesslink.fit.session.ExerciseState
 import com.fitnesslink.fit.session.IntervalOccurrences
@@ -164,7 +167,7 @@ fun PlaylistMovementRow(
                 if (summary.isNotEmpty()) Text(summary, fontSize = 13.sp, color = FLTheme.colors.textSecondary)
                 restLine?.let { Text(it, fontSize = 12.sp, color = FLTheme.colors.textSecondary) }
                 if (states.isNotEmpty()) {
-                    PlaylistSetStatusRow(states, exerciseState, unit) { viewModel.openLogSheet(task.id, it) }
+                    PlaylistSetStatusRow(states, exerciseState, unit, partial = ActiveWorkoutSession.partialSetIndices(task.id)) { viewModel.openLogSheet(task.id, it) }
                     val latest = viewModel.latestLoggedSetLine(task.id, unit)
                     if (latest != null) Text(latest, fontSize = 13.sp, color = FLTheme.colors.textSecondary, modifier = Modifier.padding(top = 8.dp))
                     else if (viewModel.showsLoggingHelper(task.id)) Text(PlaylistGuidance.LOGGING_HELPER, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FLPrimary, modifier = Modifier.padding(top = 6.dp))
@@ -230,7 +233,12 @@ private fun SetBreakdown(task: WorkoutTask) {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun PlaylistSetStatusRow(states: List<SetState>, exerciseState: ExerciseState, unit: String = "Set", glyphLimit: Int = 12, onTapSet: ((Int) -> Unit)? = null) {
+fun PlaylistSetStatusRow(
+    states: List<SetState>, exerciseState: ExerciseState, unit: String = "Set",
+    /** 0-based sets with one sequential side completed (UE-07): drawn half-filled until the other side is done. */
+    partial: Set<Int> = emptySet(),
+    glyphLimit: Int = 12, onTapSet: ((Int) -> Unit)? = null
+) {
     val transition = rememberInfiniteTransition(label = "halo")
     val pulse by transition.animateFloat(1f, 1.2f, infiniteRepeatable(tween(1100), RepeatMode.Reverse), label = "halo")
     val nextIndex = states.indexOfFirst { it == SetState.UPCOMING || it == SetState.ACTIVE }.takeIf { it >= 0 }
@@ -242,13 +250,21 @@ fun PlaylistSetStatusRow(states: List<SetState>, exerciseState: ExerciseState, u
                     val isNext = index == nextIndex && onTapSet != null
                     val color = if (isNext) FLPrimary else stateColor(state, FLTheme.colors.textTertiary)
                     val filled = state == SetState.COMPLETED
+                    val half = partial.contains(index) && !filled
                     Box(
-                        Modifier.size(ringSize).clickable(enabled = onTapSet != null) { onTapSet?.invoke(index + 1) },
+                        Modifier.size(ringSize).clickable(enabled = onTapSet != null) { onTapSet?.invoke(index + 1) }
+                            .then(if (half) Modifier.semantics { contentDescription = "$unit ${index + 1} one side completed" } else Modifier),
                         contentAlignment = Alignment.Center
                     ) {
                         if (isNext) Box(Modifier.size(ringSize).scale(pulse).clip(CircleShape).border(4.dp, FLPrimary.copy(alpha = 0.25f), CircleShape))
-                        Box(Modifier.size(ringSize).clip(CircleShape).background(if (filled) color else Color.Transparent).border(1.5.dp, color, CircleShape), contentAlignment = Alignment.Center) {
-                            val icon = when (state) {
+                        Box(
+                            Modifier.size(ringSize).clip(CircleShape).background(if (filled) color else Color.Transparent)
+                                // Left half filled: one sequential side done (UE-07).
+                                .then(if (half) Modifier.drawBehind { drawRect(FLPrimary, size = size.copy(width = size.width / 2f)) } else Modifier)
+                                .border(1.5.dp, if (half) FLPrimary else color, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val icon = if (half) null else when (state) {
                                 SetState.UPCOMING -> if (isNext) Icons.Filled.Add else null
                                 SetState.ACTIVE -> if (isNext) Icons.Filled.Add else Icons.Filled.PlayArrow
                                 SetState.COMPLETED -> Icons.Filled.Check
@@ -284,9 +300,25 @@ private fun Tag(text: String) {
     Text(text, color = FLTheme.colors.onBrand, fontSize = 10.sp, fontWeight = FontWeight.Black, modifier = Modifier.clip(CircleShape).background(OrangeTheme).padding(horizontal = 6.dp, vertical = 2.dp))
 }
 
-/** Standalone rest row. */
+/**
+ * Standalone rest row. Unilateral Exercise PRD UE-07: a passive rest is the compact static row —
+ * stopwatch, "Rest", duration; no photo, no countdown. Active recovery keeps naming its exercise.
+ */
 @Composable
 fun PlaylistRestRow(task: WorkoutTask, tint: Color = FLPrimary) {
+    if (task.restType != RestType.ACTIVE_RECOVERY) {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(tint.copy(alpha = 0.12f))
+                .semantics(mergeDescendants = true) {}.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(Icons.Filled.Timer, contentDescription = null, tint = FLTheme.colors.textSecondary, modifier = Modifier.size(15.dp))
+            Text("Rest", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FLTheme.colors.textPrimary)
+            Spacer(Modifier.weight(1f))
+            Text(if (task.restSeconds > 0) ProgrammingSummary.duration(task.restSeconds) else task.rest, fontSize = 13.sp, color = FLTheme.colors.textSecondary)
+        }
+        return
+    }
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Icon(Icons.Filled.Timer, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
         Text(if (task.restType == RestType.ACTIVE_RECOVERY) "Active Recovery${task.restMovementName?.let { " · $it" } ?: ""}" else "Rest", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = FLTheme.colors.textPrimary)

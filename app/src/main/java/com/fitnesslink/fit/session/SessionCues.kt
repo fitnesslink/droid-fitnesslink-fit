@@ -43,6 +43,8 @@ sealed class VoicePhrase {
      * [CoachSpeechArbiter] against coach speech in flight rather than by [priority].
      */
     data class Coach(val line: String, val level: Int) : VoicePhrase()
+    /** Unilateral Exercise PRD (UE-08): "Right side", "Switch to left side", "Complete both sides", … */
+    data class Side(val line: String) : VoicePhrase()
 
     /** How a phrase meets speech already in flight. */
     enum class Priority {
@@ -92,6 +94,7 @@ sealed class VoicePhrase {
             InteractiveModeEntered -> "You have entered Interactive Mode."
             is SetAdvanced -> if (total > 1) "Set $set of $total" else "Set $set"
             is Coach -> line
+            is Side -> line
         }
 
     /** What the synthesizer actually reads — punctuation softened so a colon doesn't rush the next word. */
@@ -105,14 +108,14 @@ sealed class VoicePhrase {
     val priority: Priority
         get() = when (this) {
             Five, Four, Three, Two, One -> Priority.DROP_IF_BUSY
-            is UpNext, is RestFor, is PhaseTransition, InteractiveModeEntered, is SetAdvanced -> Priority.QUEUE
+            is UpNext, is RestFor, is PhaseTransition, InteractiveModeEntered, is SetAdvanced, is Side -> Priority.QUEUE
             else -> Priority.INTERRUPT
         }
 
     /** Short phrases a queued phrase waits for. */
     val isShort: Boolean
         get() = when (this) {
-            Five, Four, Three, Two, One, Go, Done, Halfway, Begin, Rest, GetReady, FinalRound, is SetAdvanced, is Coach -> true
+            Five, Four, Three, Two, One, Go, Done, Halfway, Begin, Rest, GetReady, FinalRound, is SetAdvanced, is Coach, is Side -> true
             else -> false
         }
 
@@ -177,6 +180,8 @@ sealed class SessionCueEvent {
     object TimedSetEnded : SessionCueEvent()
     object Skipped : SessionCueEvent()
     object WorkoutComplete : SessionCueEvent()
+    /** Unilateral Exercise PRD (UE-08): a spoken side cue with a transition pulse. */
+    data class SideCue(val text: String) : SessionCueEvent()
 }
 
 enum class SessionHaptic { TICK, TRANSITION, SUCCESS, SELECTION }
@@ -264,6 +269,10 @@ data class SessionCuePolicy(
                 haptic(SessionHaptic.SUCCESS)
                 speak(VoicePhrase.WorkoutComplete)
             }
+            is SessionCueEvent.SideCue -> {
+                haptic(SessionHaptic.TRANSITION)
+                speak(VoicePhrase.Side(event.text))
+            }
         }
         return out
     }
@@ -326,6 +335,7 @@ class SessionCueScheduler(
                     halfwayAnnounced = true
                 }
             }
+            is SessionCueEvent.SideCue -> Unit
             SessionCueEvent.Skipped -> {
                 val now = clock()
                 val last = lastSkipAtMs

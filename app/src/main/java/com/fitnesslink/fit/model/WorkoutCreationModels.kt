@@ -661,7 +661,9 @@ data class MovementLibraryItem(
     /** Server-side creation date (`audit.timestamp`), persisted locally. */
     val createdAt: Date? = null,
     /** Server-order rank from the last list-view snapshot. */
-    val sortIndex: Int? = null
+    val sortIndex: Int? = null,
+    /** Unilateral Exercise PRD: the exercise's classification, inherited by the builder (UE-01.2). */
+    val classification: MovementClassification = MovementClassification.UNCLASSIFIED
 ) {
     /** FULL-SCREEN preference: phone variant when attached, else landscape (presence check only). */
     val effectiveVideoId: String? get() = phoneVideoId ?: videoId

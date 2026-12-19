@@ -13,6 +13,8 @@ import com.fitnesslink.fit.media.UploadState
 import com.fitnesslink.fit.model.ContentTagSelection
 import com.fitnesslink.fit.model.EmomMath
 import com.fitnesslink.fit.model.ExerciseGroupType
+import com.fitnesslink.fit.model.ExerciseReplacement
+import com.fitnesslink.fit.model.UnilateralCopy
 import com.fitnesslink.fit.model.IntervalMode
 import com.fitnesslink.fit.model.MovementLibraryItem
 import com.fitnesslink.fit.model.RestType
@@ -188,7 +190,7 @@ class WorkoutEditorViewModel : ViewModel() {
                     isFavorite = full.isFavorite ?: false, imageId = full.imageId?.toString(), thumbnailId = full.thumbnailId?.toString(),
                     videoId = full.videoId?.toString(), phoneVideoId = full.phoneVideoId?.toString(),
                     imageUrl = full.imageUrl, thumbnailUrl = full.thumbnailUrl, videoUrl = full.videoUrl, phoneVideoUrl = full.phoneVideoUrl,
-                    contributorId = full.contributorId?.toString()
+                    contributorId = full.contributorId?.toString(), classification = full.classification
                 )
             }
         }
@@ -660,8 +662,28 @@ class WorkoutEditorViewModel : ViewModel() {
         val fresh = DatabaseManager.movement(movement.id) ?: movement
         // Master Workout PRD §19.5: keep sets / rounds + shared metric targets; clear Instructions.
         val equipment = equipmentNames(fresh)
-        forTask(taskId) { WorkoutRowOps.replaced(ProgrammingOps.applyReplacementProgramming(it, fresh.name, equipment), fresh) }
+        var outcome = ExerciseReplacement.Outcome.COMPATIBLE
+        forTask(taskId) { current ->
+            val programmed = ProgrammingOps.applyReplacementProgramming(current, fresh.name, equipment)
+            // Unilateral Exercise PRD (UE-03.3): same execution kind keeps the prescription; a
+            // different kind resets to the approved preset. Weight / resistance never carry over.
+            // Grouped members keep the block's set count.
+            val (applied, result) = ExerciseReplacement.apply(programmed, fresh.classification)
+            outcome = result
+            var t = applied
+            if (result == ExerciseReplacement.Outcome.RESET) {
+                if (current.groupId.isNotEmpty() && current.sets > 0) {
+                    t = t.copy(sets = current.sets, setConfigs = t.setConfigs.take(current.sets))
+                }
+                t = t.copy(metric = WorkoutRowOps.formatMetric(t.usesDuration, t.sets, t.reps, t.durationSeconds, null))
+            }
+            WorkoutRowOps.replaced(t, fresh)
+        }
         DatabaseManager.logRecentMovement(fresh.id)
+        if (outcome == ExerciseReplacement.Outcome.RESET) {
+            expandedTaskId = taskId
+            toastMessage = UnilateralCopy.REPLACED_NOTICE
+        }
         isDirty = true
     }
 

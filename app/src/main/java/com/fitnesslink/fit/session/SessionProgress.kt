@@ -3,6 +3,7 @@ package com.fitnesslink.fit.session
 import com.fitnesslink.fit.model.DistanceUnit
 import com.fitnesslink.fit.model.DistanceValue
 import com.fitnesslink.fit.model.EmomMath
+import com.fitnesslink.fit.model.ExerciseSide
 import com.fitnesslink.fit.model.IntervalMath
 import com.fitnesslink.fit.model.IntervalMode
 import com.fitnesslink.fit.model.TaskSetConfig
@@ -45,7 +46,15 @@ enum class ExerciseState {
 class SessionProgress private constructor(
     private val map: LinkedHashMap<String, Entry>,
     private val plans: LinkedHashMap<String, List<Int>> = LinkedHashMap(),
-    private val metrics: LinkedHashMap<String, List<String>> = LinkedHashMap()
+    private val metrics: LinkedHashMap<String, List<String>> = LinkedHashMap(),
+    /**
+     * Unilateral Exercise PRD (UE-05): Right / Left halves of a sequential logical set, keyed
+     * `"<taskId>#<iteration>#<side>"`. The logical entry completes only when both sides are
+     * completed; one completed side is a partial set. Empty on every non-sequential task.
+     */
+    private val sideMap: LinkedHashMap<String, SideRecord> = LinkedHashMap(),
+    /** Shared Set RPE of a sequential logical set (one per set, never per side), keyed like entries. */
+    private val rpeMap: LinkedHashMap<String, Int> = LinkedHashMap()
 ) {
 
     constructor() : this(LinkedHashMap())
@@ -84,6 +93,14 @@ class SessionProgress private constructor(
             }
     }
 
+    /** One half of a sequential logical set (UE-05). */
+    data class SideRecord(
+        val completed: Boolean = false,
+        /** Actual values for the side (typed, accepted or confirmed). */
+        val values: TaskSetConfig? = null,
+        val userModified: Boolean? = null
+    )
+
     /** `"<taskId>#<iteration>"` → entry. Absent = upcoming + not logged. */
     val entries: Map<String, Entry> get() = map
 
@@ -97,14 +114,51 @@ class SessionProgress private constructor(
     /** Optional metrics the user added per task (PRD §5.3), as `LogMetric` raw values, in the order added. */
     val addedMetrics: Map<String, List<String>> get() = metrics
 
-    val isEmpty: Boolean get() = map.isEmpty() && plans.isEmpty() && metrics.isEmpty()
+    val isEmpty: Boolean get() = map.isEmpty() && plans.isEmpty() && metrics.isEmpty() && sideMap.isEmpty() && rpeMap.isEmpty()
 
-    fun copy(): SessionProgress = SessionProgress(LinkedHashMap(map), LinkedHashMap(plans), LinkedHashMap(metrics))
+    fun copy(): SessionProgress =
+        SessionProgress(LinkedHashMap(map), LinkedHashMap(plans), LinkedHashMap(metrics), LinkedHashMap(sideMap), LinkedHashMap(rpeMap))
 
     override fun equals(other: Any?): Boolean =
-        other is SessionProgress && other.map == map && other.plans == plans && other.metrics == metrics
-    override fun hashCode(): Int = (map.hashCode() * 31 + plans.hashCode()) * 31 + metrics.hashCode()
-    override fun toString(): String = "SessionProgress($map, plans=$plans, metrics=$metrics)"
+        other is SessionProgress && other.map == map && other.plans == plans && other.metrics == metrics &&
+            other.sideMap == sideMap && other.rpeMap == rpeMap
+    override fun hashCode(): Int =
+        (((map.hashCode() * 31 + plans.hashCode()) * 31 + metrics.hashCode()) * 31 + sideMap.hashCode()) * 31 + rpeMap.hashCode()
+    override fun toString(): String = "SessionProgress($map, plans=$plans, metrics=$metrics, sides=$sideMap, setRPEs=$rpeMap)"
+
+    // MARK: - Sides (Unilateral Exercise PRD UE-05)
+
+    fun sideRecord(taskId: String, iteration: Int, side: ExerciseSide): SideRecord? = sideMap[sideKey(taskId, iteration, side)]
+
+    fun isSideCompleted(taskId: String, iteration: Int, side: ExerciseSide): Boolean =
+        sideRecord(taskId, iteration, side)?.completed ?: false
+
+    fun completedSides(taskId: String, iteration: Int): Set<ExerciseSide> =
+        ExerciseSide.entries.filter { isSideCompleted(taskId, iteration, it) }.toSet()
+
+    /** One side done, the logical set not (the playlist's half-filled circle, UE-07). */
+    fun isPartial(taskId: String, iteration: Int): Boolean =
+        state(taskId, iteration) != SetState.COMPLETED && completedSides(taskId, iteration).size == 1
+
+    fun setSideRecord(taskId: String, iteration: Int, side: ExerciseSide, record: SideRecord?) {
+        val k = sideKey(taskId, iteration, side)
+        if (record != null && (record.completed || record.values != null)) sideMap[k] = record else sideMap.remove(k)
+    }
+
+    fun setRPE(taskId: String, iteration: Int): Int? = rpeMap[key(taskId, iteration)]
+
+    fun setSetRPE(taskId: String, iteration: Int, value: Int?) {
+        if (value == null) rpeMap.remove(key(taskId, iteration)) else rpeMap[key(taskId, iteration)] = value
+    }
+
+    /** Un-complete both sides of a logical set (values kept). */
+    private fun resetSides(taskId: String, iteration: Int) {
+        for (side in ExerciseSide.entries) {
+            val r = sideRecord(taskId, iteration, side) ?: continue
+            if (!r.completed) continue
+            setSideRecord(taskId, iteration, side, r.copy(completed = false))
+        }
+    }
 
     // MARK: - Reads
 
@@ -206,6 +260,7 @@ class SessionProgress private constructor(
         var e = map[k] ?: return
         e = e.copy(metricsLogged = false, durationSeconds = null, distance = null, distanceUnit = null)
         if (e.state == SetState.COMPLETED) e = e.copy(state = SetState.UPCOMING)
+        resetSides(taskId, iteration)
         if (e.isBlank) map.remove(k) else map[k] = e
     }
 
@@ -236,6 +291,7 @@ class SessionProgress private constructor(
     fun revertExercise(taskId: String, required: Int) {
         if (required < 1) return
         for (i in 1..required) {
+            resetSides(taskId, i)
             val k = key(taskId, i)
             val e = map[k] ?: continue
             val reverted = e.copy(state = SetState.UPCOMING, durationSeconds = null)
@@ -247,6 +303,8 @@ class SessionProgress private constructor(
         map.clear()
         plans.clear()
         metrics.clear()
+        sideMap.clear()
+        rpeMap.clear()
     }
 
     // MARK: - Universal Logging (drafts, set plans, metrics)
@@ -317,10 +375,20 @@ class SessionProgress private constructor(
     fun removeIteration(taskId: String, iteration: Int, count: Int) {
         if (count < 1 || iteration < 1 || iteration > count) return
         map.remove(key(taskId, iteration))
+        // Delete Set removes the Right / Left pair and the shared RPE too.
+        for (side in ExerciseSide.entries) setSideRecord(taskId, iteration, side, null)
+        setSetRPE(taskId, iteration, null)
         if (iteration >= count) return
         for (n in (iteration + 1)..count) {
-            val e = map.remove(key(taskId, n)) ?: continue
-            map[key(taskId, n - 1)] = e
+            map.remove(key(taskId, n))?.let { map[key(taskId, n - 1)] = it }
+            for (side in ExerciseSide.entries) {
+                val r = sideRecord(taskId, n, side)
+                setSideRecord(taskId, n, side, null)
+                setSideRecord(taskId, n - 1, side, r)
+            }
+            val rpe = setRPE(taskId, n)
+            setSetRPE(taskId, n, null)
+            setSetRPE(taskId, n - 1, rpe)
         }
     }
 
@@ -417,20 +485,27 @@ class SessionProgress private constructor(
 
     fun encodedJSON(): String? {
         if (isEmpty) return null
-        return gson.toJson(Wire(entries = map, setPlans = plans.takeIf { it.isNotEmpty() }, addedMetrics = metrics.takeIf { it.isNotEmpty() }))
+        return gson.toJson(Wire(
+            entries = map, setPlans = plans.takeIf { it.isNotEmpty() }, addedMetrics = metrics.takeIf { it.isNotEmpty() },
+            sides = sideMap.takeIf { it.isNotEmpty() }, setRPEs = rpeMap.takeIf { it.isNotEmpty() }
+        ))
     }
 
-    /** `setPlans` / `addedMetrics` are optional so rows written before Universal Logging decode unchanged. */
+    /** Every optional key decodes absent so rows written before Universal Logging / Unilateral decode unchanged. */
     private data class Wire(
         val entries: Map<String, Entry>? = emptyMap(),
         val setPlans: Map<String, List<Int>>? = null,
-        val addedMetrics: Map<String, List<String>>? = null
+        val addedMetrics: Map<String, List<String>>? = null,
+        val sides: Map<String, SideRecord>? = null,
+        val setRPEs: Map<String, Int>? = null
     )
 
     companion object {
         private val gson: Gson = GsonBuilder().create()
 
         fun key(taskId: String, iteration: Int): String = "$taskId#$iteration"
+
+        fun sideKey(taskId: String, iteration: Int, side: ExerciseSide): String = "$taskId#$iteration#${side.rawValue}"
 
         fun decode(json: String?): SessionProgress? {
             if (json.isNullOrBlank()) return null
@@ -446,7 +521,13 @@ class SessionProgress private constructor(
                     @Suppress("SENSELESS_COMPARISON")
                     if (v == null) null else k to v.filterNotNull()
                 }.toMap()
-                SessionProgress(LinkedHashMap(entries), LinkedHashMap(plans), LinkedHashMap(metrics))
+                @Suppress("SENSELESS_COMPARISON")
+                val sides = (wire.sides ?: emptyMap()).filterValues { it != null }
+                val rpes = (wire.setRPEs ?: emptyMap()).mapNotNull { (k, v) ->
+                    @Suppress("SENSELESS_COMPARISON")
+                    if (v == null) null else k to (v as Number).toInt()
+                }.toMap()
+                SessionProgress(LinkedHashMap(entries), LinkedHashMap(plans), LinkedHashMap(metrics), LinkedHashMap(sides), LinkedHashMap(rpes))
             } catch (_: Exception) {
                 null
             }
@@ -494,12 +575,14 @@ class SessionProgress private constructor(
 
 /** Wording shared by the Playlist and Interactive Finish confirmations (FTNSSLNK-403). */
 object SessionFinishRule {
-    const val title = "Finish Workout?"
+    // Unilateral Exercise PRD UE-07 approved copy (both players).
+    const val title = "Finish workout?"
     const val continueLabel = "Continue Workout"
-    const val finishAnywayLabel = "Finish Anyway"
+    const val finishAnywayLabel = "Finish Workout"
 
+    @Suppress("UNUSED_PARAMETER")
     fun message(incompleteCount: Int): String =
-        "You have $incompleteCount incomplete ${if (incompleteCount == 1) "exercise" else "exercises"} remaining."
+        "You still have incomplete exercises. Your completed exercises and logged metrics will be saved."
 }
 
 /**

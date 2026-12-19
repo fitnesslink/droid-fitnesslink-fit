@@ -83,9 +83,9 @@ class SessionPrescriptionTests {
     }
 
     @Test fun testFinishAndDiscardRuleWording() {
-        assertEquals("Finish Workout?", SessionFinishRule.title)
-        assertEquals("You have 1 incomplete exercise remaining.", SessionFinishRule.message(1))
-        assertEquals("You have 3 incomplete exercises remaining.", SessionFinishRule.message(3))
+        assertEquals("Finish workout?", SessionFinishRule.title)
+        assertEquals("You still have incomplete exercises. Your completed exercises and logged metrics will be saved.", SessionFinishRule.message(1))
+        assertEquals("You still have incomplete exercises. Your completed exercises and logged metrics will be saved.", SessionFinishRule.message(3))
         assertEquals("Discard this session?", SessionDiscardRule.title)
         assertEquals(
             "Only this session is removed — your progress and logged sets so far. “Leg Day” stays in your library and on your calendar, ready to start again.",
