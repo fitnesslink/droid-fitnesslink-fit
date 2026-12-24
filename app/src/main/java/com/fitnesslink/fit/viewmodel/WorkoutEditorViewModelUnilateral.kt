@@ -48,6 +48,18 @@ fun WorkoutEditorViewModel.intervalOccurrences(taskId: String): Int? {
     return null
 }
 
+/** Programmed work interval (seconds) of the interval block holding [taskId] — Side Execution card descriptions (UE-04.3..04.5). */
+fun WorkoutEditorViewModel.intervalWorkSeconds(taskId: String): Int? {
+    for (phase in workout.phases) for (row in phase.taskRows) {
+        val lead = row.task ?: continue
+        val members = listOf(lead) + row.advancedTasks.filter { it.isMovement }
+        if (members.none { it.id == taskId }) continue
+        if (!row.isInterval && !lead.isInterval) return null
+        return IntervalMath.plan(lead, rowTotalRounds = row.totalRounds, mode = row.intervalMode ?: lead.intervalMode, exerciseCount = members.size).workSeconds
+    }
+    return null
+}
+
 /** Superset / circuit "Rest Between Exercises" (lead task, UE-04.1/2). Between exercises in a round, never after the last. */
 fun WorkoutEditorViewModel.updateExerciseRestBetweenExercises(taskId: String, seconds: Int) {
     forRow(taskId) { it.copy(task = it.task?.copy(exerciseRestSeconds = maxOf(0, seconds))) }

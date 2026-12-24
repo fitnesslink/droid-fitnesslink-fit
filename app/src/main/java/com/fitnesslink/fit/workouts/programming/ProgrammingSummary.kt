@@ -2,6 +2,10 @@ package com.fitnesslink.fit.workouts.programming
 
 import com.fitnesslink.fit.model.DistanceUnit
 import com.fitnesslink.fit.model.EmomMath
+import com.fitnesslink.fit.model.ExecutionKind
+import com.fitnesslink.fit.model.SideExecution
+import com.fitnesslink.fit.model.effectiveSideExecution
+import com.fitnesslink.fit.model.executionKind
 import com.fitnesslink.fit.model.IntervalMath
 import com.fitnesslink.fit.model.IntervalMode
 import com.fitnesslink.fit.model.ProgramMetric
@@ -160,10 +164,39 @@ object ProgrammingSummary {
     /** Superset / circuit member card: "10 reps · 30 lbs" (no set count — rounds live on the block). */
     fun groupMember(task: WorkoutTask): String = metricFragments(task).joinToString(SEPARATOR)
 
-    /** Workout Information wording for a member: "12 reps per round"; "" when there are no targets. */
+    /**
+     * Grouped member wording: "12 reps per round"; "" when there are no targets. UE-07: the
+     * round qualifier follows the target, before any load ("10 reps per side per round · 16 lbs").
+     */
     fun groupMemberPerRound(task: WorkoutTask): String {
-        val f = metricFragments(task)
-        return if (f.isEmpty()) "" else f.joinToString(SEPARATOR) + " per round"
+        val f = metricFragments(task).toMutableList()
+        if (f.isEmpty()) return ""
+        f[0] = f[0] + " per round"
+        return f.joinToString(SEPARATOR)
+    }
+
+    /**
+     * UE-07 interval member line: the side-execution prescription in context. Null for
+     * ordinary members and for EMOM / AMRAP, whose target line already says "both sides".
+     */
+    fun intervalSideLine(task: WorkoutTask, mode: IntervalMode?): String? {
+        if (mode != IntervalMode.HIIT && mode != IntervalMode.TABATA) return null
+        return when (task.executionKind) {
+            ExecutionKind.ORDINARY -> null
+            ExecutionKind.ALTERNATING -> "Alternate sides"
+            ExecutionKind.SEQUENTIAL ->
+                if (task.effectiveSideExecution(mode) == SideExecution.ALTERNATE_ROUNDS) "Alternate sides each round"
+                else "Switch sides within interval"
+        }
+    }
+
+    /** UE-07 group rest summary, second line: the group-level Rest Between Exercises. Null when not set. */
+    fun blockExerciseRest(row: TaskRow): String? {
+        val lead = row.task ?: return null
+        return when (blockKind(row)) {
+            BlockKind.SUPERSET, BlockKind.CIRCUIT, null -> restBetweenExercises(lead.exerciseRestSeconds ?: 0)
+            else -> null
+        }
     }
 
     // MARK: - Blocks
@@ -223,8 +256,8 @@ object ProgrammingSummary {
         return when (blockKind(row)) {
             BlockKind.SUPERSET, BlockKind.CIRCUIT, null -> {
                 val rounds = maxOf(1, lead.rounds ?: (if (row.totalRounds > 0) row.totalRounds else maxOf(1, lead.sets)))
+                // Rest Between Exercises is its own line (`blockExerciseRest`, UE-07).
                 val parts = mutableListOf(plural(rounds, "round"))
-                restBetweenExercises(lead.exerciseRestSeconds ?: 0)?.let(parts::add)
                 restBetweenRounds(lead.roundRestSeconds ?: 0)?.let(parts::add)
                 parts.joinToString(SEPARATOR)
             }

@@ -689,6 +689,12 @@ private fun metricText(task: WorkoutTask, config: TaskSetConfig): String {
 
 @Composable
 fun WorkoutRestView(task: WorkoutTask, highlighted: Boolean = false, tint: Color = OrangeTheme) {
+    // UE-07: a passive rest is the compact accented row (stopwatch, "Rest", duration) wherever a
+    // standalone rest appears; active recovery keeps naming its exercise with a thumbnail.
+    if (task.restType != RestType.ACTIVE_RECOVERY) {
+        com.fitnesslink.fit.ui.session.PlaylistRestRow(task, tint)
+        return
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -765,6 +771,8 @@ fun AdvancedMovementsView(row: TaskRow, onTaskTap: ((WorkoutTask) -> Unit)? = nu
                         // "3 rounds · 1 min rest between rounds" (PRD §22.7).
                         Text(ProgrammingSummary.blockSubtitle(row), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = FLTheme.colors.textSecondary)
                     }
+                    // UE-07: Rest Between Exercises as its own duration.
+                    ProgrammingSummary.blockExerciseRest(row)?.let { Text(it, fontSize = 12.sp, color = FLTheme.colors.textSecondary) }
                 }
                 // WI-05: the training block's educational description.
                 ProgrammingSummary.blockDescription(row)?.let { Text(it, fontSize = 12.sp, color = FLTheme.colors.textSecondary) }
@@ -773,13 +781,16 @@ fun AdvancedMovementsView(row: TaskRow, onTaskTap: ((WorkoutTask) -> Unit)? = nu
                 fun target(t: WorkoutTask) = if (isEmom && !t.isRest) com.fitnesslink.fit.model.EmomMath.targetText(t) else null
                 val timedLines = com.fitnesslink.fit.ui.session.timedIntervalLines(row)
                 // Superset / circuit members: "12 reps per round"; Tabata / HIIT members: their work intervals.
+                // UE-07: interval members add their side execution ("Switch sides within interval").
+                val blockMode = if (isInterval) row.intervalMode ?: row.task?.intervalMode else null
                 fun line(t: WorkoutTask): String? = when {
                     isSuperset || isCircuit -> ProgrammingSummary.groupMemberPerRound(t)
-                    else -> timedLines[t.id]
+                    else -> listOfNotNull(timedLines[t.id], ProgrammingSummary.intervalSideLine(t, blockMode))
+                        .joinToString(ProgrammingSummary.SEPARATOR).ifEmpty { null }
                 }
                 row.task?.let { lead -> WorkoutMovementView(task = display(lead), onClick = onTaskTap?.let { tap -> { tap(display(lead)) } }, emomTarget = target(lead), groupLine = line(lead)) }
                 row.advancedTasks.forEach { t ->
-                    if (t.isRest) WorkoutRestView(task = t)
+                    if (t.isRest) WorkoutRestView(task = t, tint = accent)
                     else WorkoutMovementView(task = display(t), onClick = onTaskTap?.let { tap -> { tap(display(t)) } }, emomTarget = target(t), groupLine = line(t))
                 }
                 val lead = row.task

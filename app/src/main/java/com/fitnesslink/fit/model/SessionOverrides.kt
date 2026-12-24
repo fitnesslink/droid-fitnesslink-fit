@@ -20,7 +20,10 @@ data class SessionMovementOverride(
     val imageUrl: String? = null,
     val thumbnailUrl: String? = null,
     val videoUrl: String? = null,
-    val phoneVideoUrl: String? = null
+    val phoneVideoUrl: String? = null,
+    /** Replacement's classification (UE-03.3). Null on overrides saved before the PRD → identity swap only. */
+    val laterality: String? = null,
+    val unilateralPattern: String? = null
 ) {
     constructor(movement: MovementLibraryItem) : this(
         movementId = movement.id,
@@ -32,11 +35,25 @@ data class SessionMovementOverride(
         imageUrl = movement.imageUrl,
         thumbnailUrl = movement.thumbnailUrl,
         videoUrl = movement.videoUrl,
-        phoneVideoUrl = movement.phoneVideoUrl
+        phoneVideoUrl = movement.phoneVideoUrl,
+        laterality = movement.classification.laterality?.rawValue,
+        unilateralPattern = movement.classification.pattern?.rawValue
     )
 
-    /** Swap the movement identity + media, clear cached video readiness so it re-resolves. */
-    fun apply(task: WorkoutTask): WorkoutTask = task.copy(
+    val classification: MovementClassification
+        get() = MovementClassification(Laterality.fromWire(laterality), UnilateralPattern.fromWire(unilateralPattern))
+
+    /**
+     * Swap the movement identity + media, clear cached video readiness so it re-resolves.
+     * UE-03.3 / UE-07: compatible targets kept, incompatible reset to the classification preset,
+     * weight never inherited. Applied to the saved task on every rebuild, so it is stable.
+     */
+    fun apply(task: WorkoutTask): WorkoutTask {
+        val swapped = swapIdentity(task)
+        return if (laterality != null) ExerciseReplacement.apply(swapped, classification).first else swapped
+    }
+
+    private fun swapIdentity(task: WorkoutTask): WorkoutTask = task.copy(
         movementId = movementId,
         name = name,
         movementImageId = imageId,

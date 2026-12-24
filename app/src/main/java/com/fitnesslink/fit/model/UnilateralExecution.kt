@@ -64,6 +64,22 @@ enum class SideExecution(val rawValue: String) {
     /** The full work interval on one side; switch the next time the exercise appears (counted per exercise across cycles). */
     @SerializedName("alternate_rounds") ALTERNATE_ROUNDS("alternate_rounds");
 
+    /** Card description under the title (approved mockups UE-04.3..04.5). */
+    fun detail(mode: IntervalMode?, workSeconds: Int?): String = when {
+        this == WITHIN_INTERVAL && mode == IntervalMode.EMOM ->
+            "Complete the prescribed target on both sides before tapping Round Done."
+        this == ALTERNATE_ROUNDS && mode == IntervalMode.EMOM ->
+            "Complete one side per interval. Switch sides the next time this exercise appears."
+        this == WITHIN_INTERVAL ->
+            if (workSeconds != null && workSeconds > 0) {
+                val (r, l) = IntervalSideAssignment.midpointSplit(workSeconds)
+                "$r sec right side · $l sec left side."
+            } else "Switch sides at the midpoint of the work interval."
+        else ->
+            if (workSeconds != null && workSeconds > 0) "$workSeconds sec on one side. Switch sides the next time this exercise appears."
+            else "Work one side per interval. Switch sides the next time this exercise appears."
+    }
+
     fun title(mode: IntervalMode?): String = when (this) {
         WITHIN_INTERVAL -> if (mode == IntervalMode.EMOM) "Complete Both Sides Within Interval" else "Switch Sides Within Interval"
         ALTERNATE_ROUNDS -> "Alternate Sides Each Round"

@@ -1,6 +1,8 @@
 package com.fitnesslink.fit.ui.workout
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -52,6 +54,7 @@ import com.fitnesslink.fit.ui.theme.OrangeTheme
 import com.fitnesslink.fit.ui.workout.builder.RestProgrammingSheet
 import com.fitnesslink.fit.viewmodel.WorkoutEditorViewModel
 import com.fitnesslink.fit.viewmodel.intervalOccurrences
+import com.fitnesslink.fit.viewmodel.intervalWorkSeconds
 import com.fitnesslink.fit.viewmodel.setSideExecution
 import com.fitnesslink.fit.viewmodel.setSideRest
 import com.fitnesslink.fit.viewmodel.setSideTransition
@@ -135,31 +138,56 @@ private fun SideTimingChips(task: WorkoutTask, viewModel: WorkoutEditorViewModel
 @Composable
 private fun SideExecutionPicker(task: WorkoutTask, viewModel: WorkoutEditorViewModel, mode: IntervalMode) {
     val selected = task.effectiveSideExecution(mode) ?: SideExecution.WITHIN_INTERVAL
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    val workSeconds = viewModel.intervalWorkSeconds(task.id)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Side Execution", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FLTheme.colors.textPrimary)
+        // Selectable cards: title + what the choice means for this block's timing (approved mockups UE-04.3..04.5).
         SideExecution.entries.forEach { option ->
             val on = selected == option
+            val shape = RoundedCornerShape(10.dp)
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(shape)
+                    .background(if (on) FLPrimary.copy(alpha = 0.12f) else FLTheme.colors.background)
+                    .border(1.dp, if (on) FLPrimary else FLTheme.colors.textTertiary.copy(alpha = 0.3f), shape)
                     .clickable(role = Role.RadioButton) { viewModel.setSideExecution(option, task.id) }
                     .semantics { this.selected = on }
-                    .padding(vertical = 4.dp)
+                    .padding(12.dp)
             ) {
                 Icon(
                     if (on) Icons.Filled.RadioButtonChecked else Icons.Filled.RadioButtonUnchecked,
                     contentDescription = null, tint = if (on) FLPrimary else FLTheme.colors.textTertiary, modifier = Modifier.size(20.dp)
                 )
-                Text(option.title(mode), fontSize = 13.sp, color = FLTheme.colors.textPrimary)
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(option.title(mode), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = FLTheme.colors.textPrimary)
+                    Text(option.detail(mode, workSeconds), fontSize = 12.sp, color = FLTheme.colors.textSecondary)
+                }
             }
         }
         if (selected == SideExecution.ALTERNATE_ROUNDS) {
             val occurrences = viewModel.intervalOccurrences(task.id)
             val text = occurrences?.let { IntervalSideAssignment.unevenNotice(task, mode, it) }
-            if (text != null) UnilateralNotice(text, OrangeTheme)
+            if (text != null) UnevenSidesBox(text)
+        }
+    }
+}
+
+/** Amber titled box (approved mockup "Uneven Side Distribution"). */
+@Composable
+private fun UnevenSidesBox(text: String) {
+    val shape = RoundedCornerShape(10.dp)
+    Row(
+        Modifier.fillMaxWidth().clip(shape).background(OrangeTheme.copy(alpha = 0.12f)).border(1.dp, OrangeTheme.copy(alpha = 0.5f), shape)
+            .semantics(mergeDescendants = true) {}.padding(12.dp),
+        verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = OrangeTheme, modifier = Modifier.size(18.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("Uneven Side Distribution", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = OrangeTheme)
+            Text(text, fontSize = 12.sp, color = FLTheme.colors.textPrimary)
         }
     }
 }

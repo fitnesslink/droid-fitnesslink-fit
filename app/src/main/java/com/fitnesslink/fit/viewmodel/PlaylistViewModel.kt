@@ -210,8 +210,16 @@ class PlaylistViewModel : ViewModel() {
         reload(id)
     }
 
+    /** "Exercise replaced." banner text after a replacement whose targets were reset to the classification preset (UE-03.3 / UE-07). */
+    var replacementNotice by mutableStateOf<String?>(null)
+
     fun swapMovement(taskId: String, movement: MovementLibraryItem, scope: SessionWorkoutEditor.Scope? = null) {
         val id = targetWorkoutId.ifEmpty { return }
+        workout.allTasks.firstOrNull { it.id == taskId }?.let { current ->
+            val outcome = com.fitnesslink.fit.model.ExerciseReplacement.outcome(current, movement.classification)
+            replacementNotice = if (outcome == com.fitnesslink.fit.model.ExerciseReplacement.Outcome.RESET)
+                com.fitnesslink.fit.model.UnilateralCopy.REPLACED_NOTICE else null
+        }
         SessionWorkoutEditor.swap(taskId, movement, id, scope ?: editScope)
         reload(id)
     }

@@ -375,6 +375,40 @@ class UnilateralExerciseTests {
 
     // MARK: - Copy
 
+    // MARK: - Playlist / Workout Information wording (UE-07)
+
+    @Test fun groupedChildrenReadPerRound() {
+        assertEquals("10 reps per side per round · 16 lbs", ProgrammingSummary.groupMemberPerRound(task(kind = ExecutionKind.SEQUENTIAL).copy(weightKg = 16)))
+        assertEquals("10 total reps per round", ProgrammingSummary.groupMemberPerRound(task(kind = ExecutionKind.ALTERNATING)))
+    }
+
+    @Test fun intervalMemberSideLine() {
+        val seq = task(kind = ExecutionKind.SEQUENTIAL)
+        assertEquals("Switch sides within interval", ProgrammingSummary.intervalSideLine(seq, IntervalMode.HIIT))
+        assertEquals("Alternate sides each round", ProgrammingSummary.intervalSideLine(seq.copy(sideExecution = SideExecution.ALTERNATE_ROUNDS), IntervalMode.HIIT))
+        assertEquals("Alternate sides", ProgrammingSummary.intervalSideLine(task(kind = ExecutionKind.ALTERNATING), IntervalMode.TABATA))
+        assertNull(ProgrammingSummary.intervalSideLine(task(), IntervalMode.HIIT))
+        assertNull(ProgrammingSummary.intervalSideLine(seq, IntervalMode.EMOM))
+    }
+
+    @Test fun sideExecutionCardDetail() {
+        assertEquals("20 sec right side · 20 sec left side.", SideExecution.WITHIN_INTERVAL.detail(IntervalMode.HIIT, 40))
+        assertEquals("40 sec on one side. Switch sides the next time this exercise appears.", SideExecution.ALTERNATE_ROUNDS.detail(IntervalMode.HIIT, 40))
+        assertEquals("Complete Both Sides Within Interval", SideExecution.WITHIN_INTERVAL.title(IntervalMode.EMOM))
+    }
+
+    @Test fun sessionReplaceAppliesClassificationAndClearsWeight() {
+        val t = task(sets = 5, reps = 8).copy(weightKg = 60)
+        val item = com.fitnesslink.fit.model.MovementLibraryItem(id = "m2", name = "Split Squat",
+            classification = MovementClassification(Laterality.UNILATERAL, UnilateralPattern.SEQUENTIAL))
+        val out = com.fitnesslink.fit.model.SessionMovementOverride(item).apply(t)
+        assertEquals("Split Squat", out.name)
+        assertTrue(out.isSequential)
+        assertEquals(3, out.sets)
+        assertEquals(10, out.reps)
+        assertNull(out.weightKg)
+    }
+
     @Test fun finishDialogCopy() {
         assertEquals("Finish workout?", SessionFinishRule.title)
         assertEquals(

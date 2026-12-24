@@ -49,6 +49,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -194,6 +197,7 @@ fun PlaylistScreen(
     // Master Workout PRD §25.2: no cover image while the workout runs — a compact header pinned above
     // the list keeps the name, status, timer, progress and the mode switch in view. Unilateral Exercise
     // PRD UE-07: Finish Workout + ⋯ follow the final item and scroll with the list — no sticky footer.
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().background(FLTheme.colors.background)) {
         ActiveHeader(viewModel, highlightInteractive, onBack) { onNavigateToInteractive(workoutId) }
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -207,6 +211,8 @@ fun PlaylistScreen(
             FinishBar(viewModel, Modifier.padding(top = 10.dp)) { showDiscardConfirm = true }
             Spacer(Modifier.navigationBarsPadding().height(12.dp))
         }
+    }
+    ReplacementBanner(viewModel, Modifier.align(Alignment.TopCenter))
     }
 
     videoTask?.let { task -> MovementVideoCover(task) { videoTask = null } }
@@ -421,6 +427,39 @@ private fun MovementVideoCover(task: WorkoutTask, onDismiss: () -> Unit) {
             }
             Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.White.copy(alpha = 0.9f),
                 modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(16.dp).size(32.dp).clickable { onDismiss() })
+        }
+    }
+}
+
+/** UE-03.3 / UE-07: "Exercise replaced." plus the reset notice when a replacement's targets went back to the classification preset. */
+@Composable
+private fun ReplacementBanner(viewModel: PlaylistViewModel, modifier: Modifier = Modifier) {
+    val notice = viewModel.replacementNotice ?: return
+    LaunchedEffect(notice) {
+        kotlinx.coroutines.delay(5_000)
+        viewModel.replacementNotice = null
+    }
+    Column(
+        modifier.padding(top = 96.dp, start = 20.dp, end = 20.dp).fillMaxWidth()
+            .clickable { viewModel.replacementNotice = null },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            Modifier.clip(androidx.compose.foundation.shape.CircleShape).background(FLPrimary).padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = FLTheme.colors.onBrand, modifier = Modifier.size(16.dp))
+            Text("Exercise replaced.", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = FLTheme.colors.onBrand)
+        }
+        val shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)
+        Row(
+            Modifier.fillMaxWidth().shadow(8.dp, shape).clip(shape).background(FLTheme.colors.surface)
+                .border(1.dp, FLPrimary.copy(alpha = 0.5f), shape).padding(12.dp),
+            verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(Icons.Outlined.Info, contentDescription = null, tint = FLPrimary, modifier = Modifier.size(18.dp))
+            Text(notice, fontSize = 13.sp, color = FLTheme.colors.textPrimary)
         }
     }
 }
