@@ -132,15 +132,20 @@ class IntervalRunnerTests {
         assertEquals(180, phases.sumOf { it.second })
     }
 
-    @Test fun testAmrapIsOneWindowAndCountsTappedRounds() {
+    /** Interactive Mode PRD IM-08 AMRAP: a round counts once every exercise in it was confirmed with Exercise Done. */
+    @Test fun testAmrapIsOneWindowAndCountsConfirmedRounds() {
         val h = harness(makeGroup(IntervalMode.AMRAP, window = 600, exerciseCount = 2))
         h.finishPhase()
         assertEquals(IntervalPhase.WORK, h.runner.phase)
         assertEquals(600, h.runner.secondsRemaining)
         assertEquals(0, h.runner.currentExerciseIndex)
-        h.runner.markAmrapRound()
-        assertEquals(1, h.runner.roundsCompleted)
+        h.runner.confirmAmrapExercise()
+        assertEquals("half a round is not a round", 0, h.runner.roundsCompleted)
         assertEquals(1, h.runner.currentExerciseIndex)
+        assertFalse(h.events.contains(Event.RoundComplete))
+        h.runner.confirmAmrapExercise()
+        assertEquals(1, h.runner.roundsCompleted)
+        assertEquals(0, h.runner.currentExerciseIndex)
         assertTrue(h.events.contains(Event.RoundComplete))
         h.finishPhase()
         assertEquals(IntervalPhase.DONE, h.runner.phase)
@@ -554,14 +559,25 @@ class IntervalRunnerTests {
         val group = makeGroup(IntervalMode.AMRAP, window = 600, exerciseCount = 3)
         val h = harness(group)
         h.finishPhase()
-        h.runner.markAmrapRound(); h.runner.markAmrapRound()
-        h.runner.amrapPartialReps = 4
+        repeat(7) { h.runner.confirmAmrapExercise() }   // two rounds + one exercise
         h.advance(100)
         val r = restore(h, group)
         assertEquals(2, r.runner.roundsCompleted)
-        assertEquals(4, r.runner.amrapPartialReps)
-        assertEquals(2, r.runner.currentExerciseIndex)
+        assertEquals(listOf(true, null, null), r.runner.amrapPassStates)
+        assertEquals(1, r.runner.currentExerciseIndex)
         assertEquals(500, r.runner.secondsRemaining)
+    }
+
+    @Test fun testTabataMergesTheLastRestOfACycleIntoTheBetweenCycleRest() {
+        // 2 cycles × 8 rounds, B 60: … work, one 70 s recovery, work … — one continuous countdown, still 9:00.
+        val group = makeGroup(IntervalMode.TABATA, work = 20, rest = 10, rounds = 8, sets = 2, setRest = 60)
+        val phases = harness(group).runToCompletion()
+        assertEquals(540, phases.sumOf { it.second })
+        assertEquals(blockSeconds(group), phases.sumOf { it.second })
+        assertEquals("7 in cycle 1, 8 in the last", 15, phases.count { it.first == IntervalPhase.REST })
+        val gap = phases.indexOfFirst { it.first == IntervalPhase.BETWEEN_SETS_REST }
+        assertEquals(IntervalPhase.WORK, phases[gap - 1].first)
+        assertEquals(70, phases[gap].second)
     }
 
     @Test fun testSnapshotIsCodableRoundTrip() {

@@ -132,11 +132,11 @@ class IntervalTotalTimeTests {
         assertEquals(540, blockSeconds(group)) // 9:00
         assertHelperMatchesRunner(group)
         val phases = runnerPhases(group).map { it.first }
-        // Cycle 1 ends WORK → REST (its own R) → BETWEEN_SETS_REST (B); the block ends on the last rest.
+        // Cycle 1's own R is part of one between-cycle recovery (Interactive Mode PRD); the block ends on the last rest.
         val between = phases.indexOf(IntervalPhase.BETWEEN_SETS_REST)
-        assertEquals(IntervalPhase.REST, phases[between - 1])
+        assertEquals(IntervalPhase.WORK, phases[between - 1])
         assertEquals(IntervalPhase.REST, phases.last())
-        assertEquals(16, phases.count { it == IntervalPhase.REST })
+        assertEquals(15, phases.count { it == IntervalPhase.REST })
     }
 
     @Test fun testTabataRemainingCountsFinalRest() {

@@ -85,6 +85,9 @@ import kotlinx.coroutines.withContext
 // theme-exempt: over media. The Workout Summary is white-on-dark over the welcome photo in both
 // modes, matching iOS `WorkoutCompletedView`. ShareResultsSheet (a Material dialog) follows the theme.
 
+/** How the summary opens. [PLAIN] is every caller but a guided session that just ended: the screen as it always was. */
+enum class WorkoutEnding { PLAIN, CELEBRATED, ALREADY_CELEBRATED, ENDED_EARLY }
+
 /**
  * The Workout Summary (port of iOS `WorkoutCompletedView`): celebration → name → RPE → stats →
  * missed exercises → achievements, with Done and Share. Rendered live at the end of a session and
@@ -98,6 +101,7 @@ fun WorkoutCompletedScreen(
     achievements: SessionAchievements = SessionAchievements(),
     rpeMode: SummaryRPEMode = SummaryRPEMode.Editable,
     unlocksAchievements: Boolean = true,
+    ending: WorkoutEnding = WorkoutEnding.PLAIN,
     onComplete: (Int?) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -126,7 +130,7 @@ fun WorkoutCompletedScreen(
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = 20.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 sections.forEach { section ->
                     when (section) {
-                        WorkoutSummaryLayout.Section.CELEBRATION -> Celebration(stats)
+                        WorkoutSummaryLayout.Section.CELEBRATION -> Celebration(stats, ending)
                         WorkoutSummaryLayout.Section.WORKOUT_NAME -> Text(workoutName, color = Color.White.copy(alpha = 0.8f), fontSize = 18.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 24.dp))
                         WorkoutSummaryLayout.Section.RPE -> when (rpeMode) {
                             SummaryRPEMode.Editable -> RPESliderView(rpeValue, { rpeValue = it }, Modifier.padding(horizontal = 32.dp))
@@ -149,6 +153,8 @@ fun WorkoutCompletedScreen(
                 }
             }
         }
+        // Teal, gold and white, once, over a screen that stays usable (IM-15).
+        if (ending == WorkoutEnding.CELEBRATED) ConfettiView(listOf(FLPrimary, ConfettiGold, Color.White), delaySeconds = 0.5f)
     }
 
     if (showShare) {
@@ -165,10 +171,10 @@ fun WorkoutCompletedScreen(
 }
 
 @Composable
-private fun Celebration(stats: WorkoutSummaryStats) {
+private fun Celebration(stats: WorkoutSummaryStats, ending: WorkoutEnding) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(horizontal = 24.dp)) {
-        Text(WorkoutSummaryLayout.congratulations, color = Color.White.copy(alpha = 0.9f), fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-        Text(WorkoutSummaryLayout.headline(stats), color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Black, textAlign = TextAlign.Center)
+        Text(if (ending == WorkoutEnding.ENDED_EARLY) "Your progress is saved" else WorkoutSummaryLayout.congratulations, color = Color.White.copy(alpha = 0.9f), fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+        Text(if (ending == WorkoutEnding.ENDED_EARLY) "Workout Ended" else WorkoutSummaryLayout.headline(stats), color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Black, textAlign = TextAlign.Center)
         Box(Modifier.size(56.dp).clip(CircleShape).background(FLPrimary), contentAlignment = Alignment.Center) { Icon(Icons.Filled.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp)) }
         stats.completionText?.let { Text(it, color = OrangeTheme, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
     }

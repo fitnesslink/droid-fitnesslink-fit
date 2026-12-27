@@ -67,7 +67,8 @@ class SessionPrescriptionTests {
         val hb = SessionPrescription.block(hiit, 0)!!
         assertEquals("HIIT", hb.title)
         assertEquals("4 ROUNDS · 30 SEC WORK / 15 SEC REST", hb.detail)
-        assertEquals("HIIT, 4 rounds, 30 seconds work, 15 seconds rest. Exercises: Burpees, Squats.", hb.spoken)
+        // The others are announced as they come up (Interactive Mode PRD IM-08.3).
+        assertEquals("HIIT, 4 rounds, 30 seconds work, 15 seconds rest. First exercise: Burpees.", hb.spoken)
 
         assertNull(SessionPrescription.block(indexed(listOf(movement("Loose"))), 0))
     }

@@ -570,6 +570,8 @@ object ActiveWorkoutSession {
         }
         persistProgress()
     }
+    /** An EMOM round restarted with Previous: its set is upcoming again. */
+    fun clearSetOutcome(taskId: String, iteration: Int) { progress.clearOutcome(taskId, iteration); persistProgress() }
     fun skipRemainingSets(taskId: String, from: Int) { progress.skipRemaining(taskId, from, required(taskId)); persistProgress() }
     fun markExerciseCompleted(taskId: String) { progress.completeExercise(taskId, required(taskId)); persistProgress() }
     fun revertExercise(taskId: String) { progress.revertExercise(taskId, required(taskId)); persistProgress() }

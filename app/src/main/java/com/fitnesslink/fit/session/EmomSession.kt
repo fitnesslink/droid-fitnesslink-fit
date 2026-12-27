@@ -48,21 +48,19 @@ object EmomOutcomeWriter {
      */
     fun writes(plan: EmomPlan, memberTaskIds: List<String>, outcomes: Map<Int, EmomRoundRecord>): List<EmomProgressWrite> {
         if (memberTaskIds.isEmpty()) return emptyList()
-        val out = mutableListOf<EmomProgressWrite>()
-        for (round in 1..plan.totalRounds) {
-            val taskId = memberTaskIds.getOrNull(plan.memberIndex(round)) ?: continue
-            val iteration = plan.cycle(round)
-            val record = outcomes[round]
-            out.add(
-                when (record?.outcome) {
-                    EmomRoundOutcome.CONFIRMED -> EmomProgressWrite(taskId, iteration, SetState.COMPLETED, record.completionSeconds, methodManual)
-                    EmomRoundOutcome.AUTO_COMPLETED -> EmomProgressWrite(taskId, iteration, SetState.COMPLETED, record.completionSeconds, methodAuto)
-                    EmomRoundOutcome.UNCONFIRMED -> EmomProgressWrite(taskId, iteration, SetState.INCOMPLETE)
-                    EmomRoundOutcome.SKIPPED, null -> EmomProgressWrite(taskId, iteration, SetState.SKIPPED)
-                }
-            )
+        return (1..plan.totalRounds).mapNotNull { write(plan, memberTaskIds, it, outcomes[it]) }
+    }
+
+    /** The write for one [round]. */
+    fun write(plan: EmomPlan, memberTaskIds: List<String>, round: Int, record: EmomRoundRecord?): EmomProgressWrite? {
+        val taskId = memberTaskIds.getOrNull(plan.memberIndex(round)) ?: return null
+        val iteration = plan.cycle(round)
+        return when (record?.outcome) {
+            EmomRoundOutcome.CONFIRMED -> EmomProgressWrite(taskId, iteration, SetState.COMPLETED, record.completionSeconds, methodManual)
+            EmomRoundOutcome.AUTO_COMPLETED -> EmomProgressWrite(taskId, iteration, SetState.COMPLETED, record.completionSeconds, methodAuto)
+            EmomRoundOutcome.UNCONFIRMED -> EmomProgressWrite(taskId, iteration, SetState.INCOMPLETE)
+            EmomRoundOutcome.SKIPPED, null -> EmomProgressWrite(taskId, iteration, SetState.SKIPPED)
         }
-        return out
     }
 }
 
@@ -126,8 +124,21 @@ data class EmomCueContext(
 }
 
 /** One thing the EMOM coach says: [lines] spoken back to back as one announcement at [level]. */
-data class EmomCue(val lines: List<String>, val level: Int) {
+data class EmomCue(
+    val lines: List<String>,
+    val level: Int,
+    /** Null derives the category from the level. */
+    val category: VoiceCategory? = null
+) {
     constructor(line: String, level: Int) : this(listOf(line), level)
+
+    /** The settings switch these lines answer to. */
+    val resolvedCategory: VoiceCategory
+        get() = category ?: when {
+            level <= EmomCuePriority.roundStart -> VoiceCategory.INSTRUCTIONAL
+            level == EmomCuePriority.countdown -> VoiceCategory.TIMING
+            else -> VoiceCategory.MOTIVATIONAL
+        }
 }
 
 /**
@@ -158,7 +169,7 @@ class EmomCoach {
                 // announcement, so the round-start can't be dropped behind it (iOS does the same).
                 out.add(EmomCue(if (fromLeadIn) listOf(letsWork, line) else listOf(line), EmomCuePriority.roundStart))
             }
-            IntervalRunner.Event.TransitionToRest -> completionCue(ctx)?.let(out::add)
+            IntervalRunner.Event.TransitionToRest, IntervalRunner.Event.EmomRoundConfirmed -> completionCue(ctx)?.let(out::add)
             IntervalRunner.Event.BlockComplete -> out.add(EmomCue(blockComplete, EmomCuePriority.transition))
             else -> Unit
         }
@@ -214,7 +225,7 @@ class EmomCoach {
     companion object {
         const val letsWork = "Let's work!"
         const val tenSeconds = "Ten seconds remaining!"
-        const val blockComplete = "Block complete. Way to work!"
+        const val blockComplete = "Great work! You finished strong."
         const val timeShort = "Time! Recover."
         /** The 10 s warning only plays when the phase it counts down is at least this long. */
         const val warningMinimumPhaseSeconds = 15

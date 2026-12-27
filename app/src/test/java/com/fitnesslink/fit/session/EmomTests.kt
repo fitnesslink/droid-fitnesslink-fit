@@ -426,16 +426,17 @@ class EmomTests {
         assertEquals(EmomRoundOutcome.UNCONFIRMED, r.emomOutcome(3)?.outcome)
         assertEquals(4, r.currentRound)
 
-        // Round 4 (last): Next → skipped, and the caller leaves the block.
-        assertFalse(r.emomNext())
-        assertEquals(EmomRoundOutcome.SKIPPED, r.emomOutcome(4)?.outcome)
+        // Round 4 (last): Next isn't a skip, and the block is over (Interactive Mode PRD V19-NAV).
+        r.skip()
+        assertEquals(IntervalPhase.DONE, r.phase)
+        assertEquals(EmomRoundOutcome.UNCONFIRMED, r.emomOutcome(4)?.outcome)
 
         val writes = EmomOutcomeWriter.writes(r.emomPlan!!, r.memberTasks.map { it.id }, r.emomOutcomes)
         assertEquals(listOf(
             EmomProgressWrite("a", 1, SetState.COMPLETED, 20, "manual"),
             EmomProgressWrite("b", 1, SetState.COMPLETED, 30, "auto"),
             EmomProgressWrite("a", 2, SetState.INCOMPLETE),
-            EmomProgressWrite("b", 2, SetState.SKIPPED)
+            EmomProgressWrite("b", 2, SetState.INCOMPLETE)
         ), writes)
     }
 
@@ -517,16 +518,16 @@ class EmomTests {
         val h = harness(mixedRow(), prepare = 5)
         val r = h.runner
         assertEquals(IntervalPhase.PREPARE, r.phase)
-        assertTrue(r.emomNext())
+        r.skip()
         assertEquals(1, r.currentRound)
         assertEquals(IntervalPhase.WORK, r.phase)
         h.advance(10); r.markEmomRoundDone()
-        assertTrue(r.emomNext())
+        r.skip()
         assertEquals(EmomRoundOutcome.CONFIRMED, r.emomOutcome(1)?.outcome)
         assertEquals(2, r.currentRound)
         assertEquals(30, r.secondsRemaining)
-        assertTrue(r.emomNext())
-        assertEquals(EmomRoundOutcome.SKIPPED, r.emomOutcome(2)?.outcome)
+        r.skip()
+        assertEquals("Next isn't a skip: not confirmed, not declined either", EmomRoundOutcome.UNCONFIRMED, r.emomOutcome(2)?.outcome)
         // jumpToNextWork (Up Next tap) is the same as Next.
         assertTrue(r.jumpToNextWork())
         assertEquals(4, r.currentRound)
@@ -600,7 +601,7 @@ class EmomTests {
         assertEquals("Last round! Give it all you've got! Plank. 30 seconds!", h.lines().last())
         h.cues.clear()
         h.finishPhase(); h.finishPhase()
-        assertEquals("Block complete. Way to work!", h.lines().last())
+        assertEquals("Great work! You finished strong.", h.lines().last())
     }
 
     @Test fun testStartersRotateInOrderAndNeverRepeat() {
@@ -626,7 +627,7 @@ class EmomTests {
         // A 12 s timed WORK is shorter than 15 s: numbers only, no warning; no countdown in REST.
         h.cues.clear()
         for (i in 1..60) h.advance(1)
-        assertEquals(listOf("5", "4", "3", "2", "1", "Block complete. Way to work!"), h.lines().filter { it != "Time! Nice work." && it != "Great job! Take your rest." })
+        assertEquals(listOf("5", "4", "3", "2", "1", "Great work! You finished strong."), h.lines().filter { it != "Time! Nice work." && it != "Great job! Take your rest." })
         assertTrue(h.cues.none { it.lines.contains("Ten seconds remaining!") })
         assertTrue(h.cues.all { it.level <= EmomCuePriority.completion })
     }
@@ -656,7 +657,7 @@ class EmomTests {
     @Test fun testNextAndPreviousSpeakOnlyTheRoundStartLine() {
         val h = harness(mixedRow())
         h.cues.clear()
-        h.runner.emomNext()
+        h.runner.skip()
         assertEquals(listOf("Round 2. Plank. 30 seconds. You've got this!"), h.lines())
         assertEquals(EmomCuePriority.roundStart, h.cues.single().level)
         h.cues.clear()
@@ -682,25 +683,17 @@ class EmomTests {
         assertEquals(CoachSpeechArbiter.Decision.DROP, CoachSpeechArbiter.decide(EmomCuePriority.motivation, EmomCuePriority.completion))
         assertEquals(CoachSpeechArbiter.Decision.INTERRUPT, CoachSpeechArbiter.decide(EmomCuePriority.countdown, EmomCuePriority.countdown))
         assertEquals(CoachSpeechArbiter.Decision.INTERRUPT, CoachSpeechArbiter.decide(EmomCuePriority.transition, EmomCuePriority.completion))
-        assertTrue(VoicePhrase.Coach("Round 1", 2).isShort)
-        assertEquals("Round 1", VoicePhrase.Coach("Round 1", 2).text)
+        assertEquals("Round 1.", VoicePhrase.Line("Round 1.", VoiceCategory.INSTRUCTIONAL).text)
     }
 
     @Test fun testPrepCountdownFromFiveAndBeepsStayOnTheLastThree() {
         val policy = SessionCuePolicy()
-        assertEquals(listOf(SessionCueOutput.Speak(VoicePhrase.Five)), policy.outputs(SessionCueEvent.PrepTick(5, spokenFrom = 5)))
-        assertEquals(listOf(SessionCueOutput.Speak(VoicePhrase.Four)), policy.outputs(SessionCueEvent.PrepTick(4, spokenFrom = 5)))
-        val three = policy.outputs(SessionCueEvent.PrepTick(3, spokenFrom = 5))
-        assertTrue(three.contains(SessionCueOutput.Beep))
-        assertTrue(three.contains(SessionCueOutput.Speak(VoicePhrase.Three)))
-        assertEquals(emptyList<SessionCueOutput>(), policy.outputs(SessionCueEvent.PrepTick(5)))
-        assertNull(VoicePhrase.countdown(5))
-        assertEquals(VoicePhrase.Five, VoicePhrase.countdownFromFive(5))
-        // The interval router keeps beeps / haptics for EMOM but leaves the voice to the coach.
-        val muted = IntervalCueRouter.outputs(Event.Tick(2), finalRound = false, leadsToWork = true, policy = policy, voice = false)
-        assertTrue(muted.contains(SessionCueOutput.Beep))
-        assertTrue(muted.none { it is SessionCueOutput.Speak })
-        assertTrue(IntervalCueRouter.outputs(Event.TransitionToWork, false, false, policy, voice = false).none { it is SessionCueOutput.Speak })
+        assertEquals(listOf(SessionCueOutput.Speak(VoicePhrase.Five)), policy.outputs(SessionCueEvent.PrepTick(5)))
+        assertEquals(listOf(SessionCueOutput.Speak(VoicePhrase.Four)), policy.outputs(SessionCueEvent.PrepTick(4)))
+        assertEquals(listOf(SessionCueOutput.Beep, SessionCueOutput.Speak(VoicePhrase.Three)), policy.outputs(SessionCueEvent.PrepTick(3)))
+        // The interval router keeps beeps / haptics but leaves the voice to the coach.
+        assertEquals(listOf(SessionCueOutput.Beep), IntervalCueRouter.outputs(Event.Tick(2), policy))
+        assertTrue(IntervalCueRouter.outputs(Event.TransitionToWork, policy).none { it is SessionCueOutput.Speak })
     }
 
     // MARK: - Playlist (§6)

@@ -8,6 +8,7 @@ import android.media.ToneGenerator
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -35,7 +36,7 @@ object AudioCueService {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var toneGenerator: ToneGenerator? = null
-    private val main = Handler(Looper.getMainLooper())
+    private val main by lazy { Handler(Looper.getMainLooper()) }
     private val scheduler = SessionCueScheduler()
 
     /** Completion per queued utterance id, so a caller can wait for the voice (the prep cue gate). */
@@ -48,16 +49,30 @@ object AudioCueService {
 
     /**
      * FTNSSLNK-498: the user's music is ducked only for the length of each spoken announcement —
-     * a transient may-duck focus request taken when speech starts and abandoned the moment the
+     * a transient may-duck focus request taken when speech starts and abandoned shortly after the
      * queue drains (or is cut). Never held for a whole session, and the workout videos never request
      * focus (`handleAudioFocus = false`), so music keeps its level between cues.
      */
     private var audioManager: AudioManager? = null
     private var duckRequest: AudioFocusRequest? = null
-    private val speechAttributes: AudioAttributes = AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-        .build()
+    private val speechAttributes: AudioAttributes by lazy {
+        AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+    }
+    /**
+     * Long enough to join "2" and "1" of one countdown into one dip, short enough that music is back
+     * before the next set starts. Every path that ends speech schedules it: finished, skipped, paused,
+     * voice off, session over.
+     */
+    private const val DUCK_RELEASE_DELAY_MS = 1_200L
+    private val releaseDuckWork = Runnable { if (!speaking) releaseDuck() }
+    private fun scheduleDuckRelease() {
+        if (duckRequest == null) return
+        main.removeCallbacks(releaseDuckWork)
+        main.postDelayed(releaseDuckWork, DUCK_RELEASE_DELAY_MS)
+    }
 
     /** Session-scoped master mute (top-bar speaker). Reset by the session VM when the session ends. */
     @Volatile var isMasterMuted = false
@@ -91,7 +106,7 @@ object AudioCueService {
     private fun fire(utteranceId: String?) {
         if (utteranceId == null) return
         val handler = completions.remove(utteranceId)
-        if (completions.isEmpty()) { speaking = false; currentPhrase = null; coachLevelInFlight = null; releaseDuck() }
+        if (completions.isEmpty()) { speaking = false; currentPhrase = null; coachLevelInFlight = null; scheduleDuckRelease() }
         handler?.invoke()
     }
 
@@ -100,6 +115,7 @@ object AudioCueService {
      * only when nothing is being spoken, so the focus state never flips mid-phrase.
      */
     private fun beginDuck() {
+        if (duckRequest != null) main.removeCallbacks(releaseDuckWork)
         if (!SessionSettings.intervalDuckMusicEnabled || duckRequest != null) return
         val am = audioManager ?: return
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -114,7 +130,7 @@ object AudioCueService {
         }
     }
 
-    /** Give the focus back so the user's music returns to full level right after the phrase. */
+    /** Give the focus back so the user's music returns to full level. */
     private fun releaseDuck() {
         val request = duckRequest ?: return
         duckRequest = null
@@ -148,22 +164,32 @@ object AudioCueService {
     /** A new set / rest / preparation began — reset per-countdown state. */
     fun resetCountdownCues() = scheduler.resetCountdown()
 
-    /** Route an interval-runner event (`finalRound` → "Final round"; `leadsToWork` → spoken 3-2-1). */
-    fun handle(event: IntervalRunner.Event, finalRound: Boolean = false, leadsToWork: Boolean = false, voice: Boolean = true) {
-        for (output in IntervalCueRouter.outputs(event, finalRound, leadsToWork, policy, voice)) perform(output)
+    /** Sound and haptics for an interval-runner event; the voice belongs to the interval coaches. */
+    fun handle(event: IntervalRunner.Event) {
+        for (output in IntervalCueRouter.outputs(event, policy)) perform(output)
     }
 
     /**
-     * EMOM coach speech (PRD §8): a cue lower in priority than the coach phrase in flight is
-     * dropped (never queued); an equal-or-higher one interrupts. Mute / voice-off suppress it.
+     * Interval coach speech (EMOM PRD §8), spoken as one announcement at the most important level of
+     * [cues]: a line lower in priority than the coach phrase in flight is dropped (never queued); an
+     * equal-or-higher one interrupts. Mute, voice-off and each line's category switch suppress it.
      */
-    fun speakCoach(cue: EmomCue) {
-        if (!policy.voiceOn || cue.lines.isEmpty()) return
+    fun speakCoach(cues: List<EmomCue>) {
+        val level = cues.minOfOrNull { it.level } ?: return
+        val live = policy
+        val phrases = cues.flatMap { cue -> cue.lines.map { VoicePhrase.Line(it, cue.resolvedCategory) } }.filter(live::allows)
+        if (phrases.isEmpty()) return
         val inFlight = if (speaking) coachLevelInFlight else null
-        if (CoachSpeechArbiter.decide(cue.level, inFlight) == CoachSpeechArbiter.Decision.DROP) return
+        if (CoachSpeechArbiter.decide(level, inFlight) == CoachSpeechArbiter.Decision.DROP) return
         if (speaking) stopSpeaking()
-        speakSequence(cue.lines.map { VoicePhrase.Coach(it, cue.level) }, null)
-        if (speaking) coachLevelInFlight = cue.level
+        speakSequence(phrases, null)
+        if (speaking) coachLevelInFlight = level
+    }
+
+    /** A voice switch was turned off: stop what it governs right away. */
+    fun voiceSettingsChanged() {
+        val phrase = currentPhrase ?: return
+        if (speaking && !policy.allows(phrase)) stopSpeaking()
     }
 
     /** Skip Set / Skip Exercise / Skip Block: a short neutral tone plus a light tap — no speech. */
@@ -189,8 +215,14 @@ object AudioCueService {
         }
     }
 
+    private var lastPulse: Pair<SessionHaptic, Long>? = null
+
+    /** Play a pattern. Events landing together are felt as one: the strongest wins (a completion over a transition). */
     private fun haptic(kind: SessionHaptic) {
         val context = appContext ?: return
+        val now = SystemClock.elapsedRealtime()
+        lastPulse?.let { (last, at) -> if (now - at < 250 && last >= kind) return }
+        lastPulse = kind to now
         val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
         } else {
@@ -200,10 +232,11 @@ object AudioCueService {
         if (vibrator == null || !vibrator.hasVibrator()) return
         try {
             val effect = when (kind) {
-                SessionHaptic.TICK -> VibrationEffect.createOneShot(25, 120)
-                SessionHaptic.TRANSITION -> VibrationEffect.createOneShot(60, VibrationEffect.DEFAULT_AMPLITUDE)
-                SessionHaptic.SUCCESS -> VibrationEffect.createWaveform(longArrayOf(0, 40, 60, 80), -1)
                 SessionHaptic.SELECTION -> VibrationEffect.createOneShot(15, 80)
+                SessionHaptic.CONFIRMATION -> VibrationEffect.createOneShot(30, 150)
+                SessionHaptic.TRANSITION -> VibrationEffect.createOneShot(60, VibrationEffect.DEFAULT_AMPLITUDE)
+                SessionHaptic.SIDE_SWITCH -> VibrationEffect.createWaveform(longArrayOf(0, 60, 80, 60), -1)
+                SessionHaptic.CELEBRATION -> VibrationEffect.createWaveform(longArrayOf(0, 60, 80, 60, 80, 60), -1)
             }
             vibrator.vibrate(effect)
         } catch (e: Exception) {
@@ -221,8 +254,10 @@ object AudioCueService {
      * last phrase finishes or is cut off, and at once when nothing is spoken.
      */
     fun speakSequence(phrases: List<VoicePhrase>, completion: (() -> Unit)?) {
+        val live = policy
+        @Suppress("NAME_SHADOWING") val phrases = phrases.filter(live::allows)
         val first = phrases.firstOrNull()
-        if (!policy.voiceOn || first == null) { completion?.invoke(); return }
+        if (first == null) { completion?.invoke(); return }
         val engine = tts
         if (engine == null || !ttsReady) { completion?.invoke(); return }
         if (speaking) {
@@ -254,7 +289,7 @@ object AudioCueService {
         currentPhrase = null
         coachLevelInFlight = null
         try { tts?.stop() } catch (_: Exception) {}
-        releaseDuck()
+        scheduleDuckRelease()
         pending.forEach { it() }
     }
 

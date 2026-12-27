@@ -234,6 +234,12 @@ class SessionProgress private constructor(
         map[key(taskId, iteration)] = e.copy(state = state)
     }
 
+    /** An EMOM round being played again: back to upcoming, whatever it was. */
+    fun clearOutcome(taskId: String, iteration: Int) {
+        val e = entry(taskId, iteration).copy(state = SetState.UPCOMING, durationSeconds = null, completionMethod = null)
+        if (e.isBlank) map.remove(key(taskId, iteration)) else map[key(taskId, iteration)] = e
+    }
+
     /** Save Set: completed + logged. A distance is recorded when given; null leaves an earlier one alone, 0 clears it. */
     fun log(taskId: String, iteration: Int, durationSeconds: Int? = null, distance: Double? = null, distanceUnit: String? = null) {
         var e = entry(taskId, iteration).copy(state = SetState.COMPLETED, metricsLogged = true)

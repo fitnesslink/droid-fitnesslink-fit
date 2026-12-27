@@ -79,9 +79,10 @@ class SessionTransitionEngineTests {
         assertEquals(T.Prepare(at(2), null), e.next(at(1, round = 3)))
     }
 
-    @Test fun testSupersetWithoutRoundRestFlipsRoundDirectly() {
+    /** Interactive Mode PRD IM-07: with no recovery programmed, a new round gets the ten-second preparation. */
+    @Test fun testSupersetWithoutRoundRestPreparesTheNextRound() {
         val e = engine(group(listOf("A1", "A2"), group = "s", rounds = 2) + movement("D"))
-        assertEquals(T.Step(at(0, round = 2)), e.next(at(1, round = 1)))
+        assertEquals(T.Prepare(at(0, round = 2), null), e.next(at(1, round = 1)))
     }
 
     @Test fun testSupersetAsFinalItemCompletesAfterLastRound() {
@@ -95,7 +96,7 @@ class SessionTransitionEngineTests {
         val e = engine(group(listOf("A", "B", "C"), group = "c", rounds = 2, memberRest = 30, circuit = true) + movement("D"))
         assertEquals(T.Rest(30, RestKind.BETWEEN_MEMBERS, T.Step(at(1))), e.next(at(0)))
         assertEquals(T.Rest(30, RestKind.BETWEEN_MEMBERS, T.Step(at(2))), e.next(at(1)))
-        assertEquals(T.Step(at(0, round = 2)), e.next(at(2, round = 1)))
+        assertEquals(T.Prepare(at(0, round = 2), null), e.next(at(2, round = 1)))
         assertEquals(T.Prepare(at(3), null), e.next(at(2, round = 2)))
     }
 

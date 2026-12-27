@@ -27,7 +27,11 @@ import com.fitnesslink.fit.workouts.programming.IntervalSequencer
  * EMOM (PRD v2.0 §7.2) runs one member per interval: WORK lasts the whole interval for a
  * rep-based member (Round Done flips to REST with the same end instant) or `min(target, interval)`
  * for a timed one (then REST for the remainder). Every round's outcome is recorded in
- * [emomOutcomes]; Previous / Next restart / advance whole intervals ([back], [emomNext]).
+ * [emomOutcomes]; Previous / Next restart / advance whole intervals ([back], [skip], [skipRound]).
+ *
+ * Interactive Mode PRD v3.0: a Tabata cycle's last recovery and the between-cycles rest run as ONE
+ * countdown; AMRAP is confirmed exercise by exercise and a round counts only when every exercise of
+ * the pass was; [holdsAtZero] keeps an expired phase at 0:00 while the logger is open.
  */
 class IntervalRunner(
     group: TaskRow,
@@ -47,7 +51,22 @@ class IntervalRunner(
         /** Entering the last round of the last set. */
         object FinalRound : Event() { override fun toString() = "FinalRound" }
         object BlockComplete : Event() { override fun toString() = "BlockComplete" }
+        /** EMOM: the user tapped Round Done on a rep target. */
+        object EmomRoundConfirmed : Event() { override fun toString() = "EmomRoundConfirmed" }
+        /** AMRAP: Exercise Done / Skip Exercise moved the rotation on. */
+        object AmrapExerciseConfirmed : Event() { override fun toString() = "AmrapExerciseConfirmed" }
+        object AmrapExerciseSkipped : Event() { override fun toString() = "AmrapExerciseSkipped" }
     }
+
+    /** How one Tabata / HIIT work interval ended, for the session record. */
+    data class WorkOutcome(
+        val memberIndex: Int,
+        /** 1-based occurrence of that member across the block. */
+        val occurrence: Int,
+        val isPlayed: Boolean,
+        /** Left with Skip Round, as opposed to never reached. */
+        val isSkipped: Boolean
+    )
 
     /**
      * Everything needed to rebuild a runner mid-block. Session-scoped (held in memory on
@@ -64,11 +83,21 @@ class IntervalRunner(
         val pausedRemainingMs: Long?,
         val phaseDuration: Int,
         val roundsCompleted: Int,
-        val amrapPartialReps: Int,
         val prepareSeconds: Int,
         /** EMOM round outcomes; null for other modes (and snapshots written before EMOM v2). */
-        val emomOutcomes: List<EmomRoundRecord>? = null
-    )
+        val emomOutcomes: List<EmomRoundRecord>? = null,
+        /** AMRAP: outcome per occurrence of the current cycle, plus the confirmed counts banked from earlier cycles. */
+        val amrapStates: Map<Int, Boolean>? = null,
+        val amrapBanked: List<Int>? = null,
+        val amrapBankedRounds: Int? = null,
+        /** Tabata / HIIT work intervals the user skipped (0-based). */
+        val skippedWork: Set<Int>? = null
+    ) {
+        /** The same position with its clock stopped at [nowMs]. */
+        fun frozen(nowMs: Long): Snapshot =
+            if (pausedRemainingMs != null) this
+            else copy(pausedRemainingMs = maxOf(0L, (phaseEndMs ?: nowMs) - nowMs), phaseEndMs = null)
+    }
 
     // MARK: - Inputs
 
@@ -97,11 +126,32 @@ class IntervalRunner(
         private set
     var currentSet: Int = 0
         private set
-    /** AMRAP score. */
+    /** AMRAP score: passes in which every exercise was confirmed. */
     var roundsCompleted: Int = 0
         private set
-    /** AMRAP-only — extra reps completed within the in-flight round. */
-    var amrapPartialReps: Int = 0
+    /**
+     * AMRAP: occurrence (0-based, this cycle) → confirmed / skipped. Keyed by occurrence, so going
+     * back and confirming again never earns a second credit.
+     */
+    var amrapStates: Map<Int, Boolean> = emptyMap()
+        private set
+    /** Tabata / HIIT: work intervals skipped with Skip Round. */
+    var skippedWork: Set<Int> = emptySet()
+        private set
+    /** Set while the logger is open: an expired phase waits at 0:00 instead of moving on. */
+    var holdsAtZero: Boolean = false
+        set(value) {
+            val was = field
+            field = value
+            if (!was || value || !isHeldAtZero) return
+            isHeldAtZero = false
+            if (isPaused || phase == IntervalPhase.DONE) return
+            // The next phase starts now, at full length.
+            phaseEndMs = clock()
+            reconcile(clock())
+        }
+    var isHeldAtZero: Boolean = false
+        private set
     var lastEvent: Event? = null
         private set
     var isPaused: Boolean = false
@@ -119,6 +169,9 @@ class IntervalRunner(
     /** Remaining millis captured at [pause], restored by [resume]. */
     private var pausedRemainingMs: Long = 0
     private var amrapExerciseIndex: Int = 0
+    /** Confirmed occurrences per member and full rounds from AMRAP cycles already finished. */
+    private var amrapBanked: List<Int> = emptyList()
+    private var amrapBankedRounds = 0
     private var suppressEvents = false
     private var setCompletedDuringWalk = false
 
@@ -158,7 +211,10 @@ class IntervalRunner(
         amrapExerciseIndex = restoring.currentExerciseIndex
         phaseDuration = maxOf(0, restoring.phaseDuration)
         roundsCompleted = restoring.roundsCompleted
-        amrapPartialReps = restoring.amrapPartialReps
+        amrapStates = restoring.amrapStates ?: emptyMap()
+        amrapBanked = restoring.amrapBanked ?: emptyList()
+        amrapBankedRounds = restoring.amrapBankedRounds ?: 0
+        skippedWork = restoring.skippedWork ?: emptySet()
         restoring.emomOutcomes?.forEach { emomRecords[it.round] = it }
         val paused = restoring.pausedRemainingMs
         if (paused != null) {
@@ -186,9 +242,12 @@ class IntervalRunner(
         pausedRemainingMs = if (isPaused && phase != IntervalPhase.DONE) pausedRemainingMs else null,
         phaseDuration = phaseDuration,
         roundsCompleted = roundsCompleted,
-        amrapPartialReps = amrapPartialReps,
         prepareSeconds = prepareSeconds,
-        emomOutcomes = if (emomPlan != null) emomRecords.values.toList() else null
+        emomOutcomes = if (emomPlan != null) emomRecords.values.toList() else null,
+        amrapStates = if (plan.mode == IntervalMode.AMRAP) amrapStates else null,
+        amrapBanked = if (plan.mode == IntervalMode.AMRAP) amrapBanked else null,
+        amrapBankedRounds = if (plan.mode == IntervalMode.AMRAP) amrapBankedRounds else null,
+        skippedWork = skippedWork.ifEmpty { null }
     )
 
     // MARK: - Derived state
@@ -196,7 +255,7 @@ class IntervalRunner(
     /**
      * Which member of the group is on screen. Tabata / HIIT follow [sequenceOrder] (alternate or
      * one exercise at a time, restarting every cycle); EMOM rotates one exercise per round; AMRAP
-     * rotates on each user-marked round.
+     * rotates on every Exercise Done / Skip Exercise.
      */
     val currentExerciseIndex: Int
         get() {
@@ -229,9 +288,27 @@ class IntervalRunner(
             }
         }
 
-    /** Work intervals each member has played so far, keyed by member task id (Tabata / HIIT; PRD §26.3). */
-    fun playedByMember(): Map<String, Int> =
-        IntervalOccurrences.playedByMember(exercises.map { it.id }, sequenceOrder, workIntervalsPlayed)
+    /** 0-based index of the current round's work interval in the block. */
+    private val workIndex: Int
+        get() = maxOf(0, currentSet - 1) * maxOf(plan.roundsPerSet, 0) + maxOf(0, currentRound - 1)
+
+    /** Every Tabata / HIIT work interval of the block with its outcome: played, or not (skipped, or never reached). */
+    val workOutcomes: List<WorkOutcome>
+        get() {
+            if (sequenceOrder.isEmpty()) return emptyList()
+            val played = workIntervalsPlayed
+            val seen = mutableMapOf<Int, Int>()
+            return (0 until maxOf(plan.roundsPerSet, 0) * maxOf(plan.sets, 1)).map { i ->
+                val member = memberIndex(i % maxOf(plan.roundsPerSet, 1) + 1)
+                val occurrence = (seen[member] ?: 0) + 1
+                seen[member] = occurrence
+                WorkOutcome(member, occurrence, isPlayed = i < played && i !in skippedWork, isSkipped = i in skippedWork)
+            }
+        }
+
+    /** The final recovery of the block (Tabata keeps it after the last work interval): nothing follows it inside the block. */
+    val isFinalRecovery: Boolean
+        get() = phase == IntervalPhase.REST && emomPlan == null && currentRound >= plan.roundsPerSet && currentSet >= plan.sets
 
     val currentExercise: WorkoutTask? get() = exercises.getOrNull(currentExerciseIndex)
 
@@ -354,7 +431,12 @@ class IntervalRunner(
         currentSet = 1
         amrapExerciseIndex = 0
         roundsCompleted = 0
-        amrapPartialReps = 0
+        amrapStates = emptyMap()
+        amrapBanked = List(exercises.size) { 0 }
+        amrapBankedRounds = 0
+        skippedWork = emptySet()
+        isHeldAtZero = false
+        emomRecords.clear()
         isPaused = false
         if (prepareSeconds > 0) {
             setPhase(IntervalPhase.PREPARE, prepareSeconds, now)
@@ -382,10 +464,13 @@ class IntervalRunner(
 
     /**
      * Jump to the end of the current phase — the normal advance path then decides what follows.
-     * EMOM's Next / Skip controls use [emomNext] instead (a full next interval, never the block end).
+     * EMOM: the next round at its full interval; an unresolved round ended early and is recorded
+     * unconfirmed. On the last round the block ends.
      */
     fun skip() {
         if (phase == IntervalPhase.DONE) return
+        if (emomPlan != null && phase != IntervalPhase.PREPARE) { emomMoveToNextRound(EmomRoundOutcome.UNCONFIRMED); return }
+        isHeldAtZero = false
         val now = clock()
         if (isPaused) {
             // Advance while frozen: land on the next phase, still paused.
@@ -405,8 +490,8 @@ class IntervalRunner(
      */
     fun jumpToNextWork(): Boolean {
         if (phase == IntervalPhase.DONE) return false
-        if (emomPlan != null) return emomNext()
         val slot = nextSlot ?: return false
+        if (emomPlan != null && phase != IntervalPhase.PREPARE) { emomMoveToNextRound(EmomRoundOutcome.UNCONFIRMED); return true }
         val now = clock()
         when (phase) {
             IntervalPhase.PREPARE -> {
@@ -427,6 +512,29 @@ class IntervalRunner(
         return true
     }
 
+    /**
+     * Skip Round (Interactive Mode PRD IM-08): the current round is recorded skipped and its own short
+     * recovery goes with it; the independent recovery between two cycles is kept. The last round of
+     * the block ends the block.
+     */
+    fun skipRound() {
+        if (phase != IntervalPhase.WORK && phase != IntervalPhase.REST || plan.mode == IntervalMode.AMRAP) return
+        if (emomPlan != null) { emomMoveToNextRound(EmomRoundOutcome.SKIPPED); return }
+        isHeldAtZero = false
+        val now = clock()
+        if (phase == IntervalPhase.WORK) skippedWork = skippedWork + workIndex
+        if (currentRound < plan.roundsPerSet) {
+            currentRound += 1
+            enterWork(now)
+        } else if (currentSet < plan.sets) {
+            emit(Event.SetComplete)
+            if (plan.betweenSetsRestSeconds > 0) {
+                setPhase(IntervalPhase.BETWEEN_SETS_REST, plan.betweenSetsRestSeconds, now)
+                emit(Event.TransitionToBetweenSetsRest)
+            } else startNextSet(now)
+        } else finishBlock()
+    }
+
     /** Silent teardown — no `BlockComplete`, no further ticks. */
     fun cancel() {
         onEvent = null
@@ -444,6 +552,7 @@ class IntervalRunner(
         currentSet = plan.sets
         currentRound = if (plan.mode == IntervalMode.AMRAP) 0 else plan.roundsPerSet
         amrapExerciseIndex = 0
+        if (amrapBanked.size != exercises.size) amrapBanked = List(exercises.size) { 0 }
         enterWork(now)
     }
 
@@ -454,9 +563,17 @@ class IntervalRunner(
     fun back(): Boolean {
         if (phase == IntervalPhase.DONE) return false
         if (phase == IntervalPhase.PREPARE) return false
+        isHeldAtZero = false
         val now = clock()
         val remainingMs: Long = if (isPaused) pausedRemainingMs else maxOf(0L, (phaseEndMs ?: now) - now)
         val elapsed = phaseDuration.toDouble() - remainingMs / 1000.0
+
+        if (plan.mode == IntervalMode.AMRAP && phase == IntervalPhase.WORK) {
+            // AMRAP Previous revisits the prior exercise; the block clock and every credit stay.
+            if (amrapExerciseIndex > 0) { amrapExerciseIndex -= 1; return true }
+            // Nothing before it: leave the block only from its very start, never throw away a running window.
+            return elapsed > 3
+        }
 
         val emom = emomPlan
         if (emom != null) {
@@ -496,13 +613,69 @@ class IntervalRunner(
         }
     }
 
-    /** AMRAP-only: the user taps a button each time they complete a round. */
-    fun markAmrapRound() {
-        if (plan.mode != IntervalMode.AMRAP || phase != IntervalPhase.WORK) return
-        roundsCompleted += 1
+    /** Previous has somewhere to go inside the block. */
+    val canGoBack: Boolean
+        get() = when (phase) {
+            IntervalPhase.PREPARE, IntervalPhase.DONE -> false
+            IntervalPhase.WORK -> plan.mode != IntervalMode.AMRAP || amrapExerciseIndex > 0
+            else -> true
+        }
+
+    // MARK: AMRAP rotation
+
+    /**
+     * Exercise Done: confirm the exercise on screen and move to the next one, wrapping after the last.
+     * The round is credited only when every exercise of the pass was confirmed.
+     */
+    fun confirmAmrapExercise() = resolveAmrapExercise(confirmed = true)
+
+    /** Skip Exercise: move on without credit; the pass can't count. */
+    fun skipAmrapExercise() = resolveAmrapExercise(confirmed = false)
+
+    private fun resolveAmrapExercise(confirmed: Boolean) {
+        if (plan.mode != IntervalMode.AMRAP || phase != IntervalPhase.WORK || exercises.isEmpty()) return
+        // A credit already earned is never taken away by skipping past it.
+        if (confirmed || amrapStates[amrapExerciseIndex] != true) amrapStates = amrapStates + (amrapExerciseIndex to confirmed)
+        val before = roundsCompleted
+        roundsCompleted = amrapBankedRounds + currentCycleRounds
         amrapExerciseIndex += 1
-        emit(Event.RoundComplete)
+        emit(
+            when {
+                roundsCompleted > before -> Event.RoundComplete
+                confirmed -> Event.AmrapExerciseConfirmed
+                else -> Event.AmrapExerciseSkipped
+            }
+        )
     }
+
+    private val currentCycleRounds: Int
+        get() {
+            val n = exercises.size
+            val last = amrapStates.keys.maxOrNull() ?: return 0
+            if (n == 0) return 0
+            return (0..last / n).count { pass -> (0 until n).all { amrapStates[pass * n + it] == true } }
+        }
+
+    /** 1-based pass the user is on. */
+    val amrapPass: Int get() = if (exercises.isEmpty()) 1 else amrapExerciseIndex / exercises.size + 1
+
+    /** Exercises of the current pass: confirmed / skipped / not reached (the dots). */
+    val amrapPassStates: List<Boolean?>
+        get() {
+            val n = exercises.size
+            if (n == 0) return emptyList()
+            val start = (amrapExerciseIndex / n) * n
+            return (0 until n).map { amrapStates[start + it] }
+        }
+
+    /** Confirmed occurrences per member across the block. */
+    val amrapConfirmedByMember: List<Int>
+        get() {
+            val out = (if (amrapBanked.size == exercises.size) amrapBanked else List(exercises.size) { 0 }).toMutableList()
+            if (exercises.isEmpty()) return out
+            for ((i, ok) in amrapStates) if (ok) out[i % exercises.size] += 1
+            return out
+        }
 
     /**
      * EMOM Round Done (rep-based rounds only, §7.2): records `.confirmed` with the elapsed work and
@@ -515,30 +688,21 @@ class IntervalRunner(
         val elapsedSeconds = ((phaseDuration * 1000L - remainingMs + 500) / 1000).toInt().coerceIn(0, phaseDuration)
         emomRecords[currentRound] = EmomRoundRecord(currentRound, EmomRoundOutcome.CONFIRMED, elapsedSeconds)
         phase = IntervalPhase.REST
-        phaseDuration = secondsRemaining
-        emit(Event.TransitionToRest)
+        phaseDuration = ceilSeconds(remainingMs)
+        secondsRemaining = phaseDuration
+        emit(Event.EmomRoundConfirmed)
     }
 
     /**
-     * EMOM Next / Skip / Up Next (§7.2): the next round at its full interval; the current round,
-     * unless confirmed / auto-completed, is recorded `.skipped`. Returns false on the last round
-     * (the caller leaves the block). Never completes the block itself.
+     * EMOM Next / Skip Round: give the current round [unresolved] when it has no outcome, then the
+     * next round's full interval — or the end of the block.
      */
-    fun emomNext(): Boolean {
-        val emom = emomPlan ?: return false
-        if (phase == IntervalPhase.DONE) return false
+    private fun emomMoveToNextRound(unresolved: EmomRoundOutcome) {
+        val emom = emomPlan ?: return
+        isHeldAtZero = false
         val now = clock()
-        if (phase == IntervalPhase.PREPARE) {
-            currentRound = 1
-            enterWork(now)
-            return true
-        }
-        val round = maxOf(1, currentRound)
-        if (emomRecords[round]?.outcome?.isCompleted != true) emomRecords[round] = EmomRoundRecord(round, EmomRoundOutcome.SKIPPED)
-        if (round >= emom.totalRounds) return false
-        currentRound = round + 1
-        enterWork(now)
-        return true
+        if (currentRound >= 1 && emomRecords[currentRound] == null) emomRecords[currentRound] = EmomRoundRecord(currentRound, unresolved)
+        if (currentRound < emom.totalRounds) { currentRound += 1; enterWork(now) } else finishBlock()
     }
 
     /** Restart [round]'s full interval (WORK); its recorded outcome is cleared. */
@@ -561,6 +725,11 @@ class IntervalRunner(
         val remaining = end - nowMs
         if (remaining > 0) {
             updateSecondsRemaining(ceilSeconds(remaining))
+            return
+        }
+        if (holdsAtZero) {
+            secondsRemaining = 0
+            isHeldAtZero = true
             return
         }
 
@@ -613,8 +782,10 @@ class IntervalRunner(
                 IntervalMode.TABATA, IntervalMode.HIIT -> {
                     if (currentRound < plan.roundsPerSet) {
                         if (plan.restSeconds > 0) enterRest(anchor) else { currentRound += 1; enterWork(anchor) }
-                    } else if (IntervalMath.restsAfterFinalRound(plan.mode) && plan.restSeconds > 0) {
-                        // Tabata: the cycle ends with its rest R before the between-cycle rest B (PRD §6).
+                    } else if (IntervalMath.restsAfterFinalRound(plan.mode) && plan.restSeconds > 0 &&
+                        (currentSet >= plan.sets || plan.betweenSetsRestSeconds == 0)
+                    ) {
+                        // Tabata keeps the block's final recovery; between cycles it is part of the cycle rest.
                         enterRest(anchor)
                     } else finishSetOrAdvance(anchor)
                 }
@@ -652,6 +823,11 @@ class IntervalRunner(
     }
 
     private fun startNextSet(anchor: Long) {
+        if (plan.mode == IntervalMode.AMRAP) {
+            amrapBanked = amrapConfirmedByMember
+            amrapBankedRounds = roundsCompleted
+            amrapStates = emptyMap()
+        }
         currentSet += 1
         currentRound = if (plan.mode == IntervalMode.AMRAP) 0 else 1
         amrapExerciseIndex = 0
@@ -665,6 +841,7 @@ class IntervalRunner(
             emom != null -> currentExercise?.let { EmomMath.workSeconds(it, emom.intervalSeconds) } ?: emom.intervalSeconds
             else -> plan.workSeconds
         }
+        skippedWork = skippedWork - workIndex
         setPhase(IntervalPhase.WORK, seconds, anchor)
         emit(Event.TransitionToWork)
         if (isFinalRound && plan.roundsPerSet * plan.sets > 1) emit(Event.FinalRound)
@@ -675,8 +852,12 @@ class IntervalRunner(
         emit(Event.TransitionToRest)
     }
 
+    /** Tabata: the last round's recovery and the between-cycles rest are one continuous countdown. */
+    private val betweenCyclesSeconds: Int
+        get() = plan.betweenSetsRestSeconds + if (IntervalMath.restsAfterFinalRound(plan.mode)) plan.restSeconds else 0
+
     private fun enterBetweenSetsRest(anchor: Long) {
-        setPhase(IntervalPhase.BETWEEN_SETS_REST, plan.betweenSetsRestSeconds, anchor)
+        setPhase(IntervalPhase.BETWEEN_SETS_REST, betweenCyclesSeconds, anchor)
         emit(Event.TransitionToBetweenSetsRest)
     }
 
@@ -685,6 +866,7 @@ class IntervalRunner(
     }
 
     private fun setPhase(newPhase: IntervalPhase, duration: Int, anchor: Long) {
+        isHeldAtZero = false
         phase = newPhase
         phaseDuration = maxOf(0, duration)
         secondsRemaining = phaseDuration

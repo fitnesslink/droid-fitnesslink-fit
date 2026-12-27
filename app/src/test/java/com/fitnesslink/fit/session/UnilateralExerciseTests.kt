@@ -335,9 +335,10 @@ class UnilateralExerciseTests {
 
     // MARK: - Interactive Mode (UE-08)
 
+    /** With no side rest programmed the player allows five seconds to change sides (Interactive Mode PRD IM-05-FR-010). */
     @Test fun sequentialSetGoesRightThenLeft() {
         val e = engine(task(sets = 2, kind = ExecutionKind.SEQUENTIAL))
-        assertEquals(Transition.NextSet(Cursor(0, 1, side = ExerciseSide.LEFT)), e.next(Cursor(0, 1)))
+        assertEquals(Transition.Rest(5, RestKind.BETWEEN_SIDES, Transition.NextSet(Cursor(0, 1, side = ExerciseSide.LEFT))), e.next(Cursor(0, 1)))
         assertEquals(Transition.NextSet(Cursor(0, 2)), e.next(Cursor(0, 1, side = ExerciseSide.LEFT)))
         assertEquals(Transition.WorkoutComplete, e.next(Cursor(0, 2, side = ExerciseSide.LEFT)))
     }
@@ -369,7 +370,7 @@ class UnilateralExerciseTests {
         val a = task("A", sets = 1, kind = ExecutionKind.SEQUENTIAL).copy(groupId = "g", isSuperset = true, rounds = 2, totalRounds = 2)
         val b = task("B", sets = 1).copy(groupId = "g")
         val e = engine(a, b)
-        assertEquals(Transition.NextSet(Cursor(0, 1, 1, ExerciseSide.LEFT)), e.next(Cursor(0, round = 1)))
+        assertEquals(Transition.Rest(5, RestKind.BETWEEN_SIDES, Transition.NextSet(Cursor(0, 1, 1, ExerciseSide.LEFT))), e.next(Cursor(0, round = 1)))
         assertEquals(Transition.Step(Cursor(1, 1, 1)), e.next(Cursor(0, round = 1, side = ExerciseSide.LEFT)))
     }
 

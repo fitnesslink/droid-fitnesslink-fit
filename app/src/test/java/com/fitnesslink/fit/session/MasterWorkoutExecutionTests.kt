@@ -109,7 +109,7 @@ class MasterWorkoutExecutionTests {
         repeat(5) { clock.now += runner.secondsRemaining * 1000L; runner.reconcile(clock.now) }
         assertEquals(IntervalPhase.REST, runner.phase)
         assertEquals(3, runner.workIntervalsPlayed)
-        assertEquals(mapOf("m1" to 2, "m2" to 1), runner.playedByMember())
+        assertEquals(mapOf("m1" to 2, "m2" to 1), IntervalOccurrences.playedByMember(runner.memberTasks.map { it.id }, runner.sequenceOrder, runner.workIntervalsPlayed))
     }
 
     @Test fun playedByMemberWrapsAtTheCycle() {

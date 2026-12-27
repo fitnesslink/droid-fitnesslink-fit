@@ -154,6 +154,14 @@ fun UniversalLogSheet(
     @Suppress("UNUSED_PARAMETER") mode: UniversalLogMode,
     initialSetNumber: Int? = null,
     onChange: () -> Unit = {},
+    /** Interactive Mode only: what Done leads to, shown above the button. */
+    doneHelper: String? = null,
+    /** Interactive Mode only: Done was tapped. Return true to keep the sheet up (the host shows the next exercise to log). */
+    onDone: (() -> Boolean)? = null,
+    /** Interactive Mode only: show just these sets (the interval rounds actually performed). Null shows every set. */
+    onlySets: List<Int>? = null,
+    /** Interactive Mode only: pinned above the logger (the recovery clock). */
+    header: (@Composable () -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val session = ActiveWorkoutSession
@@ -189,13 +197,13 @@ fun UniversalLogSheet(
     var activeSet by remember(task.id) {
         mutableStateOf(initialSetNumber?.takeIf { it <= session.setCount(task.id) } ?: session.highlightedSet(task.id))
     }
-    var expandedRPESet by remember { mutableStateOf<Int?>(null) }
-    var durationTarget by remember { mutableStateOf<Int?>(null) }
+    var expandedRPESet by remember(task.id) { mutableStateOf<Int?>(null) }
+    var durationTarget by remember(task.id) { mutableStateOf<Int?>(null) }
     var showMetricSheet by remember { mutableStateOf(false) }
-    var setPendingDelete by remember { mutableStateOf<Int?>(null) }
-    var showHistory by remember { mutableStateOf(false) }
-    var exerciseRPEExpanded by remember { mutableStateOf(false) }
-    var notesExpanded by remember { mutableStateOf(false) }
+    var setPendingDelete by remember(task.id) { mutableStateOf<Int?>(null) }
+    var showHistory by remember(task.id) { mutableStateOf(false) }
+    var exerciseRPEExpanded by remember(task.id) { mutableStateOf(false) }
+    var notesExpanded by remember(task.id) { mutableStateOf(false) }
     var exerciseRPE by remember(task.id) { mutableStateOf(initialNote?.rpe) }
     var notes by remember(task.id) { mutableStateOf(initialNote?.trainingLog ?: "") }
     var helperExpanded by remember { mutableStateOf(false) }
@@ -213,7 +221,7 @@ fun UniversalLogSheet(
     // Subscribe this composition to session + structural changes.
     @Suppress("UNUSED_VARIABLE") val readVersion = sessionVersion + revision
     val setCount = session.setCount(task.id)
-    val setNumbers = if (setCount > 0) (1..setCount).toList() else emptyList()
+    val setNumbers = (if (setCount > 0) (1..setCount).toList() else emptyList()).filter { onlySets == null || it in onlySets }
     val visibleMetrics = profile.visible(
         session.addedMetrics(task.id),
         UniversalSetValues.metricsWithValues(setNumbers.mapNotNull { session.actualValues(task.id, it) })
@@ -288,12 +296,14 @@ fun UniversalLogSheet(
     }
 
     ModalBottomSheet(onDismissRequest = { close() }, sheetState = sheetState, containerColor = FLTheme.colors.background, contentColor = FLTheme.colors.textPrimary) {
+        header?.invoke()
         if (showHistory) {
             BackHandler { showHistory = false }
             ExerciseHistoryContent(task, history) { showHistory = false }
             return@ModalBottomSheet
         }
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        val scroll = remember(task.id) { ScrollState(0) }
+        Column(Modifier.fillMaxWidth().verticalScroll(scroll).padding(horizontal = 16.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Filled.Close, contentDescription = "Close", tint = FLTheme.colors.textPrimary, modifier = Modifier.size(32.dp).clickable { close() }.padding(4.dp))
                 Text("Log Exercise", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = FLTheme.colors.textPrimary, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
@@ -326,7 +336,7 @@ fun UniversalLogSheet(
 
             // C. Set table (§3.1 C, §3.3); sequential unilateral work logs Right / Left rows (UE-05).
             if (task.isSequential) {
-                SequentialSetTable(task, visibleMetrics, cardio, revision, onChange = { changed() })
+                SequentialSetTable(task, visibleMetrics, cardio, revision, onChange = { changed() }, onlySets = onlySets)
             } else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("${unit}s ($setCount)", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = FLTheme.colors.textPrimary)
                 // One horizontal scroll position shared by every row's metric area, so the metric
@@ -492,7 +502,15 @@ fun UniversalLogSheet(
                 )
             }
 
-            PrimaryCapsuleButton("Done", height = 50) { saveCompleteEntries(); close() }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (doneHelper != null) {
+                    Text(doneHelper, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = FLTheme.colors.textSecondary, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                }
+                PrimaryCapsuleButton("Done", height = 50) {
+                    saveCompleteEntries()
+                    if (onDone?.invoke() == true) focusManager.clearFocus() else close()
+                }
+            }
         }
     }
 

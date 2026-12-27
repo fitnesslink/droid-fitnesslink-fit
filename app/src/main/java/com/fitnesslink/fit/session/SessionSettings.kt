@@ -45,7 +45,18 @@ object SessionSettings {
     /** Spoken coach phrases plus the 3-2-1 into work ("Voice Cues"). */
     var intervalVoiceCuesEnabled: Boolean
         get() = bool(KEY_VOICE, true)
-        set(value) = put(KEY_VOICE, value)
+        set(value) { put(KEY_VOICE, value); AudioCueService.voiceSettingsChanged() }
+
+    /** The five coaching categories (Voice Coaching Settings). All on by default; the master voice switch never changes them. */
+    fun isVoiceCategoryEnabled(category: VoiceCategory): Boolean = bool("voice_category_${category.rawValue}", true)
+
+    fun setVoiceCategory(category: VoiceCategory, enabled: Boolean) {
+        put("voice_category_${category.rawValue}", enabled)
+        AudioCueService.voiceSettingsChanged()
+    }
+
+    val disabledVoiceCategories: Set<VoiceCategory>
+        get() = VoiceCategory.entries.filterNot { isVoiceCategoryEnabled(it) }.toSet()
 
     var intervalHapticsEnabled: Boolean
         get() = bool(KEY_HAPTICS, true)
@@ -85,6 +96,7 @@ object SessionSettings {
         isMasterMuted = isMasterMuted,
         soundsEnabled = intervalCuesEnabled,
         voiceEnabled = intervalVoiceCuesEnabled,
-        hapticsEnabled = intervalHapticsEnabled
+        hapticsEnabled = intervalHapticsEnabled,
+        disabledCategories = disabledVoiceCategories
     )
 }

@@ -3,8 +3,11 @@ package com.fitnesslink.fit.session
 import com.fitnesslink.fit.model.IntervalMath
 import com.fitnesslink.fit.model.IntervalMode
 import com.fitnesslink.fit.model.RestType
+import com.fitnesslink.fit.model.TargetBasis
 import com.fitnesslink.fit.model.WeightUnit
 import com.fitnesslink.fit.model.WorkoutTask
+import com.fitnesslink.fit.model.effectiveTargetBasis
+import com.fitnesslink.fit.model.isUnilateralExecution
 import com.fitnesslink.fit.model.prescribedDistance
 import java.util.Locale
 
@@ -113,6 +116,39 @@ object SessionPrescription {
         return if (parts.isEmpty()) null else parts.joinToString(" ")
     }
 
+    /**
+     * What the active set asks for, without its load: `12 REPS` / `30 SECONDS` / `10 REPS / SIDE`
+     * (Interactive Mode PRD IM-05-FR-014). [onSide] leaves "/ SIDE" off when the screen already names
+     * the side.
+     */
+    fun workTarget(task: WorkoutTask, iteration: Int, onSide: Boolean = false): String? {
+        if (!task.isMovement || task.isRest || task.isInterval) return null
+        val planned = if (task.hasPerSetBreakdown) task.setConfigs.firstOrNull { it.setNumber == iteration } else null
+        val duration = planned?.durationSeconds ?: if (task.usesDuration) task.durationSeconds else null
+        val reps = planned?.reps ?: task.reps
+        val parts = mutableListOf<String>()
+        task.prescribedDistance?.let { parts.add(it.targetText) }
+        if (duration != null && duration > 0) parts.add(seconds(duration))
+        else if (reps > 0) parts.add("$reps ${if (reps == 1) "REP" else "REPS"}")
+        if (parts.isEmpty()) return null
+        val perSide = !onSide && task.isUnilateralExecution && task.effectiveTargetBasis == TargetBasis.PER_SIDE
+        return parts.joinToString(" ") + if (perSide) " / SIDE" else ""
+    }
+
+    /** The load the coach programmed for the active set — `85 lbs` — or null when none was. Never a guess from history. */
+    fun programmedWeight(task: WorkoutTask, iteration: Int): String? {
+        if (!task.isMovement || task.isRest || task.isInterval) return null
+        val planned = if (task.hasPerSetBreakdown) task.setConfigs.firstOrNull { it.setNumber == iteration } else null
+        val lbs = (if (planned != null) planned.weightKg else task.weightKg?.toDouble()) ?: return null
+        return if (lbs > 0) WeightUnit.displayString(fromLbs = lbs) else null
+    }
+
+    /** The active set as the coach says it: "10 reps at 85 pounds". */
+    fun spokenTarget(task: WorkoutTask, iteration: Int, onSide: Boolean = false): String? =
+        SessionCuePhrasing.spokenTarget(
+            listOfNotNull(workTarget(task, iteration, onSide), programmedWeight(task, iteration)?.let { "@ $it" }).joinToString(" ")
+        )
+
     /** `30 SEC` / `2 MIN` / `1:30` — the compact timed-work unit for the active-screen target. */
     fun compactSeconds(s: Int): String {
         if (s <= 0) return "0 SEC"
@@ -150,8 +186,8 @@ object SessionPrescription {
         if (lead.isInterval) {
             val mode = lead.intervalMode ?: return null
             val plan = IntervalMath.plan(lead, rowTotalRounds = lead.totalRounds, mode = mode, exerciseCount = range.count { !tasks[it].isRest })
-            val setsSuffix = if (plan.sets > 1) " · ${plan.sets} SETS" else ""
-            val spokenSets = if (plan.sets > 1) ", ${plan.sets} sets" else ""
+            val setsSuffix = if (plan.sets > 1) " · ${plan.sets} CYCLES" else ""
+            val spokenSets = if (plan.sets > 1) ", ${plan.sets} cycles" else ""
             val detail: String
             val spokenDetail: String
             val memberMetric: (WorkoutTask) -> String?
@@ -228,6 +264,8 @@ data class PreparationBlockSummary(
     /** `3 rounds` / `4 rounds, 30 seconds work, 15 seconds rest`. */
     val spokenDetail: String
 ) {
+    val isInterval: Boolean get() = kind is Kind.Interval
+
     data class Member(val ordinal: Int, val name: String, val metric: String?)
 
     sealed class Kind {

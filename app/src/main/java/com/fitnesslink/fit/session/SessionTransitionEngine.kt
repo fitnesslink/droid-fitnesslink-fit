@@ -23,7 +23,8 @@ import java.util.Locale
  * sets; inside a superset / circuit `restSeconds` on a member is the rest
  * before the NEXT member of the round and the lead's `roundRestSeconds`
  * is the rest between rounds. A Rest task authored as a group member is
- * itself the rest — it never stacks a member or round rest on top.
+ * itself the rest — it never stacks a member or round rest on top. With no
+ * round rest programmed the next round opens on the preparation screen.
  * Interval blocks are driven by [IntervalRunner]; the engine only decides
  * what follows the block.
  */
@@ -98,7 +99,12 @@ class SessionTransitionEngine(val tasks: List<WorkoutTask>) {
         // sides inside the current set / round before anything else moves on.
         if (task.isSequential && !task.isInterval && (cursor.side ?: ExerciseSide.RIGHT) == ExerciseSide.RIGHT) {
             val left = cursor.copy(side = ExerciseSide.LEFT)
-            val seconds = if (task.usesDuration) task.effectiveSideTransitionSeconds else task.effectiveSideRestSeconds
+            val programmed = task.effectiveSideRestSeconds
+            val seconds = when {
+                task.usesDuration -> task.effectiveSideTransitionSeconds
+                programmed > 0 -> programmed
+                else -> sideSwitchAllowanceSeconds
+            }
             return if (seconds > 0) Transition.Rest(seconds, RestKind.BETWEEN_SIDES, Transition.NextSet(left)) else Transition.NextSet(left)
         }
 
@@ -128,6 +134,9 @@ class SessionTransitionEngine(val tasks: List<WorkoutTask>) {
                 if ((lead.isSuperset || lead.isCircuit) && !task.isRest && rrs != null && rrs > 0) {
                     return Transition.Rest(rrs, RestKind.BETWEEN_ROUNDS, Transition.Step(step))
                 }
+                // No rest programmed between rounds: the 10 s preparation screen opens the next round
+                // (Interactive Mode PRD IM-07.6 / .12). A Rest task that closed the round was the pause.
+                if ((lead.isSuperset || lead.isCircuit) && !task.isRest) return Transition.Prepare(step, phaseChange = null)
                 return Transition.Step(step)
             }
             return afterItem(range.last)
@@ -343,6 +352,13 @@ class SessionTransitionEngine(val tasks: List<WorkoutTask>) {
     }
 
     companion object {
+        /**
+         * Interactive Mode PRD IM-05-FR-010 / UNI-IM-002: with no rest between sides programmed, a rep
+         * set still gets five seconds to change sides (Start Now ends them early). An allowance of the
+         * player, not programming — nothing stores it.
+         */
+        const val sideSwitchAllowanceSeconds = 5
+
         /** System phases render as Warm-Up / Exercises / Cool Down; creator names come back verbatim (trimmed). */
         fun phaseDisplayName(raw: String): String {
             val trimmed = raw.trim()

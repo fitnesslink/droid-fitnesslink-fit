@@ -91,6 +91,8 @@ fun SessionEditMenu(
     canRemove: Boolean,
     isWorkoutEditable: Boolean,
     hasSessionOnlyEdits: Boolean,
+    /** Edits stay in this session and leave the workout alone. */
+    isSessionOnly: Boolean = !isWorkoutEditable,
     onAction: (SessionEditAction) -> Unit
 ) {
     var open by remember { mutableStateOf(false) }
@@ -105,6 +107,8 @@ fun SessionEditMenu(
             }
             if (!isWorkoutEditable) {
                 DropdownMenuItem(text = { Text("Save as my workout") }, leadingIcon = { Icon(Icons.Filled.Save, null) }, onClick = { open = false; onAction(SessionEditAction.SaveMyVersion) })
+            }
+            if (isSessionOnly) {
                 Text(if (hasSessionOnlyEdits) "Your changes apply to this session only" else "Changes to this workout apply to this session only",
                     color = FLTheme.colors.textSecondary, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
             }
@@ -119,6 +123,8 @@ fun SessionEditMenu(
 @Composable
 fun SessionSetsEditorSheet(
     task: WorkoutTask,
+    /** Sets already done, which can't be edited away. */
+    minimumSets: Int = 1,
     onSaveReps: (sets: Int, reps: Int) -> Unit,
     onSaveDuration: (sets: Int, durationSeconds: Int, weightLbs: Int?) -> Unit,
     onDismiss: () -> Unit
@@ -129,11 +135,12 @@ fun SessionSetsEditorSheet(
             durationSeconds = maxOf(task.durationSeconds ?: 60, 5),
             weightLbs = task.weightKg?.takeIf { it > 0 },
             exerciseName = task.name,
+            minimumSets = minimumSets,
             onSave = onSaveDuration,
             onDismiss = onDismiss
         )
     } else {
-        SessionSetsSheet(maxOf(task.sets, 1), task.reps, task.name, onSave = onSaveReps, onDismiss = onDismiss)
+        SessionSetsSheet(maxOf(task.sets, 1), task.reps, task.name, minimumSets, onSave = onSaveReps, onDismiss = onDismiss)
     }
 }
 
@@ -149,10 +156,11 @@ fun SessionDurationSetsSheet(
     durationSeconds: Int,
     weightLbs: Int?,
     exerciseName: String,
+    minimumSets: Int = 1,
     onSave: (sets: Int, durationSeconds: Int, weightLbs: Int?) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var s by remember { mutableIntStateOf(maxOf(1, sets)) }
+    var s by remember { mutableIntStateOf(maxOf(minimumSets, sets)) }
     var seconds by remember { mutableIntStateOf(durationSeconds.coerceIn(5, 3600)) }
     var weightText by remember { mutableStateOf(weightLbs?.let { WeightUnit.displayNumber(it.toDouble()) } ?: "") }
     // 5 s steps under two minutes, 15 s above — fine control for short holds without a hundred taps.
@@ -161,7 +169,7 @@ fun SessionDurationSetsSheet(
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("Sets & Time", fontSize = 18.sp, fontWeight = FontWeight.Bold)
             Text(exerciseName, color = FLTheme.colors.textSecondary, fontSize = 14.sp)
-            Stepper("Sets", s, 1, 20) { s = it }
+            Stepper("Sets", s, minimumSets, maxOf(20, minimumSets)) { s = it }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text("Time per set: ${WorkoutRowOps.formatDuration(seconds)}", fontSize = 16.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
                 Icon(Icons.Filled.RemoveCircle, contentDescription = "Less time", tint = if (seconds > 5) FLPrimary else FLTheme.colors.textSecondary,
@@ -205,14 +213,14 @@ fun SessionDurationSetsSheet(
 /** Sets × reps steppers for an exercise. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SessionSetsSheet(sets: Int, reps: Int, exerciseName: String, onSave: (Int, Int) -> Unit, onDismiss: () -> Unit) {
-    var s by remember { mutableIntStateOf(maxOf(1, sets)) }
+fun SessionSetsSheet(sets: Int, reps: Int, exerciseName: String, minimumSets: Int = 1, onSave: (Int, Int) -> Unit, onDismiss: () -> Unit) {
+    var s by remember { mutableIntStateOf(maxOf(minimumSets, sets)) }
     var r by remember { mutableIntStateOf(maxOf(0, reps)) }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = FLTheme.colors.surface) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("Sets & Reps", fontSize = 18.sp, fontWeight = FontWeight.Bold)
             Text(exerciseName, color = FLTheme.colors.textSecondary, fontSize = 14.sp)
-            Stepper("Sets", s, 1, 20) { s = it }
+            Stepper("Sets", s, minimumSets, maxOf(20, minimumSets)) { s = it }
             Stepper("Reps", r, 0, 100) { r = it }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Cancel", color = FLTheme.colors.textSecondary, textAlign = TextAlign.Center, modifier = Modifier.weight(1f).clickable { onDismiss() }.padding(vertical = 12.dp))
@@ -266,13 +274,13 @@ fun FinishConfirmationDialog(message: String, onFinishAnyway: () -> Unit, onCont
 
 /** Simple confirm (Remove this exercise? / Save as my workout?). */
 @Composable
-fun ConfirmDialog(title: String, message: String, confirmLabel: String, destructive: Boolean = false, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+fun ConfirmDialog(title: String, message: String, confirmLabel: String, destructive: Boolean = false, cancelLabel: String = "Cancel", onConfirm: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = { Text(message) },
         confirmButton = { TextButton(onClick = onConfirm) { Text(confirmLabel, color = if (destructive) sessionDestructive else FLPrimary, fontWeight = FontWeight.SemiBold) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+        dismissButton = { TextButton(onClick = onDismiss) { Text(cancelLabel) } }
     )
 }
 

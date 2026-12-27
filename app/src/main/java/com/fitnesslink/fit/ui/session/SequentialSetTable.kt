@@ -102,7 +102,9 @@ fun SequentialSetTable(
     metrics: List<LogMetric>,
     cardio: Boolean,
     revision: Int,
-    onChange: () -> Unit
+    onChange: () -> Unit,
+    /** Show just these sets; null shows every one. */
+    onlySets: List<Int>? = null
 ) {
     val session = ActiveWorkoutSession
     val focusManager = LocalFocusManager.current
@@ -114,7 +116,7 @@ fun SequentialSetTable(
 
     @Suppress("UNUSED_VARIABLE") val read = revision
     val setCount = session.setCount(task.id)
-    val setNumbers = if (setCount > 0) (1..setCount).toList() else emptyList()
+    val setNumbers = (if (setCount > 0) (1..setCount).toList() else emptyList()).filter { onlySets == null || it in onlySets }
 
     LaunchedEffect(task.id) { if (active == null) active = session.nextOpenSide(task.id) }
 

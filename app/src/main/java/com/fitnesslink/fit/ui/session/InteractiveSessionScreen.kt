@@ -1,5 +1,11 @@
 package com.fitnesslink.fit.ui.session
 
+import android.content.Context
+import android.media.AudioManager
+import android.os.Build
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -14,7 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -36,11 +41,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -52,7 +62,8 @@ import com.fitnesslink.fit.model.MovementLibraryItem
 import com.fitnesslink.fit.model.RestType
 import com.fitnesslink.fit.model.WorkoutTask
 import com.fitnesslink.fit.session.AudioCueService
-import com.fitnesslink.fit.session.IntervalRunner
+import com.fitnesslink.fit.session.InteractiveCheckpointStore
+import com.fitnesslink.fit.session.SessionTransitionEngine.RestKind
 import com.fitnesslink.fit.session.SessionSettings
 import com.fitnesslink.fit.session.SummaryRPEMode
 import com.fitnesslink.fit.ui.components.FLImageView
@@ -63,6 +74,7 @@ import com.fitnesslink.fit.ui.workout.ExerciseBrowserSheet
 import com.fitnesslink.fit.viewmodel.InteractiveSessionViewModel
 import com.fitnesslink.fit.viewmodel.SessionEditAction
 import com.fitnesslink.fit.viewmodel.SessionWorkoutEditor
+import java.util.Locale
 
 // theme-exempt: always-dark player. Interactive Mode is dark in both modes (as on iOS): black
 // stage, video / rest image, white chrome. Sheets and dialogs it opens (SetLogSheet, sets editor,
@@ -88,17 +100,17 @@ fun InteractiveSessionScreen(
     var showMovementInfo by remember { mutableStateOf(false) }
     var editAction by remember { mutableStateOf<SessionEditAction?>(null) }
     var createAction by remember { mutableStateOf<SessionEditAction?>(null) }
-    var pendingMovement by remember { mutableStateOf<MovementLibraryItem?>(null) }
-    var pendingScopeAction by remember { mutableStateOf<SessionEditAction?>(null) }
     var showSetsSheet by remember { mutableStateOf(false) }
     var showRemoveConfirm by remember { mutableStateOf(false) }
     var showSaveVersionConfirm by remember { mutableStateOf(false) }
     var showDiscardConfirm by remember { mutableStateOf(false) }
+    var showVoiceSettings by remember { mutableStateOf(false) }
     var savedVersionMessage by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(workoutId) {
         AudioCueService.attach(context)
         SessionSettings.attach(context)
+        InteractiveCheckpointStore.attach(context)
         viewModel.loadData(workoutId, programId)
     }
     LaunchedEffect(viewModel.workoutNotFound) { if (viewModel.workoutNotFound) onBack() }
@@ -109,24 +121,35 @@ fun InteractiveSessionScreen(
         onDispose { view.keepScreenOn = false }
     }
     DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME && !viewModel.isWorkoutComplete) viewModel.resyncClocks() }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> if (!viewModel.isWorkoutComplete) viewModel.resyncClocks()
+                Lifecycle.Event.ON_PAUSE -> {
+                    if (isInCall(context)) viewModel.pauseSession()
+                    viewModel.saveCheckpoint()
+                }
+                else -> Unit
+            }
+        }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer); viewModel.stop() }
     }
 
-    fun goHome() { if (AppRouter.resetStackHandler != null) AppRouter.resetStack(AppRouter.HOME_TAB) else onBack() }
-
-    fun applyEdit(action: SessionEditAction, movement: MovementLibraryItem?, scope: SessionWorkoutEditor.Scope) {
-        when (action) {
-            SessionEditAction.Swap -> movement?.let { viewModel.swapCurrentMovement(it, scope) }
-            SessionEditAction.Remove -> viewModel.removeCurrentExercise(scope)
-            SessionEditAction.EditSets, SessionEditAction.SaveMyVersion -> Unit
-        }
+    // A call: hold the workout until the user resumes. (The session holds no audio focus between cues,
+    // so there is no focus loss to listen for; before Android 12 the check on leaving the screen covers it.)
+    DisposableEffect(Unit) {
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && audio != null) {
+            val listener = AudioManager.OnModeChangedListener { if (it != AudioManager.MODE_NORMAL) viewModel.pauseSession() }
+            audio.addOnModeChangedListener(context.mainExecutor, listener)
+            onDispose { audio.removeOnModeChangedListener(listener) }
+        } else onDispose { }
     }
 
+    fun goHome() { if (AppRouter.resetStackHandler != null) AppRouter.resetStack(AppRouter.HOME_TAB) else onBack() }
+
     fun movementPicked(movement: MovementLibraryItem, action: SessionEditAction) {
-        if (viewModel.isWorkoutEditable) applyEdit(action, movement, SessionWorkoutEditor.Scope.PERMANENT)
-        else { pendingMovement = movement; pendingScopeAction = action }
+        if (action == SessionEditAction.Swap) viewModel.swapCurrentMovement(movement, viewModel.editScope)
     }
 
     if (viewModel.isWorkoutComplete) {
@@ -137,7 +160,12 @@ fun InteractiveSessionScreen(
             achievements = viewModel.summaryAchievements,
             rpeMode = SummaryRPEMode.Editable,
             onComplete = { rpe -> viewModel.saveSession(rpe); goHome() },
-            onDismiss = { viewModel.saveSession(null); goHome() }
+            onDismiss = { viewModel.saveSession(null); goHome() },
+            ending = when {
+                viewModel.endedEarly -> WorkoutEnding.ENDED_EARLY
+                viewModel.celebratesCompletion -> WorkoutEnding.CELEBRATED
+                else -> WorkoutEnding.ALREADY_CELEBRATED
+            }
         )
         return
     }
@@ -150,6 +178,8 @@ fun InteractiveSessionScreen(
             }
         } else {
             SessionContent(viewModel, onInfo = { showMovementInfo = true }, onEdit = { action ->
+                // Editing holds the workout; it stays held until the user resumes.
+                viewModel.pauseSession()
                 when (action) {
                     SessionEditAction.EditSets -> showSetsSheet = true
                     SessionEditAction.Remove -> showRemoveConfirm = true
@@ -169,18 +199,26 @@ fun InteractiveSessionScreen(
                 SessionAudioChannel("voice", "Voice Cues", SessionSettings.intervalVoiceCuesEnabled) { SessionSettings.intervalVoiceCuesEnabled = !SessionSettings.intervalVoiceCuesEnabled },
                 SessionAudioChannel("beeps", "Countdown Beeps", SessionSettings.intervalCuesEnabled) { SessionSettings.intervalCuesEnabled = !SessionSettings.intervalCuesEnabled }
             ),
+            onVoiceSettings = { showVoiceSettings = true },
+            onEndWorkout = { viewModel.requestEndWorkout() },
             onDiscard = { showDiscardConfirm = true },
+            progressPercent = if (viewModel.showsProgress) viewModel.completionPercent else null,
             modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(horizontal = 20.dp, vertical = 8.dp)
         )
     }
 
     // Universal Workout Logging (PRD v2.0 §2.3): opens over the guided workout; the workout + set timers keep running.
     if (viewModel.showLogSheet) key(viewModel.workoutTask.id) {
-        UniversalLogSheet(viewModel.workoutTask, UniversalLogMode.INTERACTIVE, viewModel.logSheetSetNumber) { viewModel.showLogSheet = false }
+        UniversalLogSheet(viewModel.workoutTask, UniversalLogMode.INTERACTIVE, viewModel.logSheetSetNumber,
+            doneHelper = viewModel.logHelperText, onDone = { viewModel.loggerDoneTapped() }) { viewModel.showLogSheet = false }
     }
-    viewModel.reviewLogTarget?.let { (task, setNumber) ->
-        key(task.id, setNumber) { UniversalLogSheet(task, UniversalLogMode.INTERACTIVE, setNumber) { viewModel.reviewLogTarget = null } }
+    // Not keyed: the next exercise of the queue replaces this one inside the same sheet.
+    viewModel.reviewLogTarget?.let { target ->
+        UniversalLogSheet(target.task, UniversalLogMode.INTERACTIVE, target.setNumber,
+            doneHelper = viewModel.logHelperText, onDone = { viewModel.loggerDoneTapped() }, onlySets = target.sets,
+            header = if (viewModel.isRest && target.continues) { { LoggerRestBar(viewModel) } } else null) { viewModel.reviewLogTarget = null }
     }
+    if (showVoiceSettings) VoiceCoachingSettingsSheet { showVoiceSettings = false }
     // Workout-end unconfirmed sets (Universal Logging §11.3).
     if (viewModel.showUnconfirmedSets) {
         UnconfirmedSetsSheet(
@@ -207,34 +245,33 @@ fun InteractiveSessionScreen(
     }
     if (showSetsSheet) {
         // Sets × reps, or sets × time for a timed exercise (FTNSSLNK-512) — the new duration drives the set timer.
-        val scope = if (viewModel.isWorkoutEditable) SessionWorkoutEditor.Scope.PERMANENT else SessionWorkoutEditor.Scope.SESSION_ONLY
+        val scope = viewModel.editScope
         SessionSetsEditorSheet(
             task = viewModel.workoutTask,
+            minimumSets = viewModel.minimumSetCount,
             onSaveReps = { s, r -> viewModel.updateCurrentSets(s, r, scope) },
             onSaveDuration = { s, seconds, weight -> viewModel.updateCurrentDuration(s, seconds, weight, scope) },
             onDismiss = { showSetsSheet = false }
         )
     }
-    val scopeAction = pendingScopeAction
-    if (scopeAction != null) {
-        EditScopeDialog(
-            onSessionOnly = { applyEdit(scopeAction, pendingMovement, SessionWorkoutEditor.Scope.SESSION_ONLY); pendingMovement = null; pendingScopeAction = null },
-            onSessionAndSave = {
-                applyEdit(scopeAction, pendingMovement, SessionWorkoutEditor.Scope.SESSION_ONLY); pendingMovement = null; pendingScopeAction = null
-                if (viewModel.saveMyVersion() != null) savedVersionMessage = "Saved to My Workouts. This session keeps running on the original."
-            },
-            onDismiss = { pendingMovement = null; pendingScopeAction = null }
-        )
-    }
     if (showRemoveConfirm) {
         ConfirmDialog("Remove this exercise?",
-            if (viewModel.isWorkoutEditable) "${viewModel.workoutTask.name} will be removed from this workout." else "${viewModel.workoutTask.name} will be skipped for this session.",
+            if (viewModel.editScope == SessionWorkoutEditor.Scope.PERMANENT) "${viewModel.workoutTask.name} will be removed from this workout."
+            else "${viewModel.workoutTask.name} will be removed from this session. Your workout stays as it was.",
             "Remove", destructive = true,
-            onConfirm = {
-                showRemoveConfirm = false
-                if (viewModel.isWorkoutEditable) viewModel.removeCurrentExercise(SessionWorkoutEditor.Scope.PERMANENT) else pendingScopeAction = SessionEditAction.Remove
-            },
+            onConfirm = { showRemoveConfirm = false; viewModel.removeCurrentExercise(viewModel.editScope) },
             onDismiss = { showRemoveConfirm = false })
+    }
+    // Skipping more than one set asks first.
+    viewModel.pendingSkip?.let { pending ->
+        ConfirmDialog("${pending.action.title}?", pending.message, pending.action.title, destructive = true,
+            onConfirm = { viewModel.confirmSkip(pending) }, onDismiss = { viewModel.pendingSkip = null })
+    }
+    if (viewModel.showEndConfirmation) {
+        ConfirmDialog("End Workout?",
+            "Your completed exercises and logged performance will be saved. Any remaining exercises will not be marked as completed.",
+            "End Workout", destructive = true, cancelLabel = "Continue Workout",
+            onConfirm = { viewModel.endWorkout() }, onDismiss = { viewModel.showEndConfirmation = false })
     }
     if (showSaveVersionConfirm) {
         ConfirmDialog("Save as my workout?", "Creates a personal copy of ${viewModel.workoutName} with your session changes.", "Save",
@@ -248,18 +285,22 @@ fun InteractiveSessionScreen(
 
 @Composable
 private fun SessionContent(viewModel: InteractiveSessionViewModel, onInfo: () -> Unit, onEdit: (SessionEditAction) -> Unit) {
+    @Suppress("UNUSED_VARIABLE") val tick = viewModel.tick
+    val pausedInset = if (viewModel.isVideoPaused) 34.dp else 0.dp
     Box(Modifier.fillMaxSize()) {
         VideoLayer(viewModel)
+        // White text over whatever is behind the countdown screens, a missing picture included.
+        if (viewModel.isRest) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.8f)))
         if (viewModel.shouldHoldVideo && !viewModel.isRest) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)))
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxWidth().height(160.dp).background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent))))
             Spacer(Modifier.weight(1f))
             Box(Modifier.fillMaxWidth().height(420.dp).background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.75f)))))
         }
-        if (viewModel.isVideoPaused) PausedBadge(Modifier.align(Alignment.TopCenter).padding(top = 118.dp))
+        if (viewModel.isVideoPaused) PausedBadge(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 98.dp))
 
         if (viewModel.isRest) {
-            Box(Modifier.fillMaxSize().padding(top = 96.dp, bottom = 300.dp).verticalScroll(rememberScrollState()), contentAlignment = Alignment.TopCenter) {
+            Box(Modifier.fillMaxSize().statusBarsPadding().padding(top = 104.dp + pausedInset, bottom = 176.dp).verticalScroll(rememberScrollState()), contentAlignment = Alignment.TopCenter) {
                 RestTextView(
                     task = viewModel.workoutTask,
                     isTransientRest = viewModel.activeRestKind != null,
@@ -272,48 +313,39 @@ private fun SessionContent(viewModel: InteractiveSessionViewModel, onInfo: () ->
                     secondsRemaining = viewModel.countdownSecondsRemaining,
                     totalSeconds = viewModel.countdownTotalSeconds,
                     phaseName = if (viewModel.isPreparing) viewModel.currentPhaseName else null,
-                    structureLabel = viewModel.preparationStructureLabel,
                     upNextStructureLabel = if (viewModel.isPreparing) null else viewModel.restUpNextStructureLabel,
                     upNextPrescription = if (viewModel.isPreparing) null else viewModel.restUpNextPrescription,
-                    upNextNote = if (viewModel.isPreparing) null else viewModel.restUpNextNote
+                    upNextNote = if (viewModel.isPreparing) null else viewModel.restUpNextNote,
+                    upNextPosition = if (viewModel.isPreparing) null else viewModel.restUpNextPosition,
+                    upNextWeight = if (viewModel.isPreparing) null else viewModel.restUpNextWeight,
+                    isSwitchingSides = viewModel.activeRestKind == RestKind.BETWEEN_SIDES
                 )
             }
         }
 
+        val completion = viewModel.blockCompletion
+        if (completion != null) {
+            IntervalCompletionView(completion, onLogMetrics = { viewModel.logBlockMetrics() }, onContinue = { viewModel.continueAfterBlock() })
+            return@Box
+        }
+
+        // Bottom chrome: the exercise or interval panel (which carries the phase) → what's next / what's
+        // waiting to be logged → transport bar → the main action. Preparation and rest name the exercise
+        // on their own screens.
         Column(Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp).padding(bottom = 34.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            viewModel.phaseLabelText?.let { phase ->
-                Text(phase, color = Color.White.copy(alpha = 0.9f), fontSize = 11.sp, fontWeight = FontWeight.Black, letterSpacing = 1.5.sp, maxLines = 1,
-                    modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)).padding(horizontal = 10.dp, vertical = 5.dp))
-            }
             val runner = viewModel.intervalRunner
             if (!viewModel.isPreparing) {
-                if (runner != null) IntervalOverlayView(runner, viewModel.tick) { viewModel.resyncClocks() }
-                else if (!viewModel.isRest) SessionInfoStrip(viewModel, onInfo, onEdit)
+                if (runner != null) {
+                    IntervalOverlayView(runner, viewModel.tick, viewModel.currentSideLabel, viewModel.phaseLabelText, viewModel.isPanelCollapsed,
+                        onTogglePanel = { viewModel.togglePanel() }) { viewModel.resyncClocks() }
+                } else if (!viewModel.isRest) SessionInfoStrip(viewModel, onInfo, onEdit)
             }
             val upNext = viewModel.upNext
             if (viewModel.showsUpNextCard && upNext != null) UpNextCard(upNext) { viewModel.getNextExercise() }
-            SessionTransportBar(
-                isPaused = viewModel.isVideoPaused,
-                canSkipSet = viewModel.canSkipSet,
-                canSkipExercise = viewModel.canSkipExercise,
-                skipExerciseLabel = viewModel.skipExerciseLabel,
-                showSkipBlock = runner != null && !viewModel.isEmomRunning,
-                onPrevious = { viewModel.getPrevious() },
-                onTogglePause = { viewModel.toggleVideoState() },
-                onSkipSet = { viewModel.skipCurrentSet() },
-                onSkipExercise = { viewModel.skipCurrentExercise() },
-                onSkipBlock = { viewModel.leaveIntervalBlock() },
-                onNext = { viewModel.getNext() },
-                skipBlockInMenu = viewModel.isEmomRunning
-            )
-            if (runner == null) {
-                SessionDockView(
-                    isPreparing = viewModel.isPreparing, isRest = viewModel.isRest, isMovement = viewModel.workoutTask.isMovement,
-                    logLabel = viewModel.logSetCTALabel, isLogged = viewModel.currentSetIsLogged, hasUpNext = upNext != null,
-                    onStartNow = { viewModel.startWork() }, onSkipRest = { viewModel.getNext() }, onLogSet = { viewModel.showLogSheet = true },
-                    onContinue = { viewModel.getNext() }, onFinish = { viewModel.getNext() }
-                )
-            }
+            val pending = viewModel.pendingRestLogs
+            if (pending.isNotEmpty()) PendingLogCard(pending) { viewModel.logPendingRestSets() }
+            SessionTransportBar(viewModel)
+            if (runner == null) SessionDockView(viewModel)
         }
     }
 }
@@ -321,13 +353,16 @@ private fun SessionContent(viewModel: InteractiveSessionViewModel, onInfo: () ->
 /** Full-bleed background: the demo video (held per `shouldHoldVideo`), the rest thumbnail, or the recovery movement. */
 @Composable
 private fun VideoLayer(viewModel: InteractiveSessionViewModel) {
+    @Suppress("UNUSED_VARIABLE") val tick = viewModel.tick
     val runner = viewModel.intervalRunner
     val task = viewModel.workoutTask
     if (runner != null) {
         val lead = runner.leadTask
         val recovery = runner.phase == IntervalPhase.REST && runner.emomPlan == null && lead?.restType == RestType.ACTIVE_RECOVERY
         val recoveryVideo = lead?.effectiveRestMovementVideoId
-        val exercise = runner.currentExercise
+        // Work shows its own exercise, a recovery the one coming up; the final recovery stays on the last exercise.
+        val isRecovering = runner.phase == IntervalPhase.REST || runner.phase == IntervalPhase.BETWEEN_SETS_REST
+        val exercise = if (isRecovering) runner.nextExercise ?: runner.currentExercise else runner.currentExercise
         when {
             recovery && lead != null && recoveryVideo != null && lead.isEffectiveRestMovementVideoReady ->
                 MovementPlayer(recoveryVideo, lead.effectiveRestMovementVideoStatus, lead.restMovementThumbnailId, paused = viewModel.isVideoPaused, muted = viewModel.isVideoMuted)
@@ -339,6 +374,13 @@ private fun VideoLayer(viewModel: InteractiveSessionViewModel) {
         return
     }
     if (viewModel.isRest && !viewModel.isPreparing) {
+        // Recovery plays the exercise coming up; active recovery shows its own movement.
+        val next = viewModel.restVideoTask?.takeUnless { task.isRest && task.restType == RestType.ACTIVE_RECOVERY }
+        val nextVideo = next?.effectiveMovementVideoId
+        if (next != null && nextVideo != null) {
+            MovementPlayer(nextVideo, next.effectiveMovementVideoStatus, next.movementThumbnailId, paused = viewModel.shouldHoldVideo, muted = viewModel.isVideoMuted)
+            return
+        }
         FLImageView(ref = viewModel.restBackgroundMediaId?.let { MediaRef.MovementThumbnail(it) }, modifier = Modifier.fillMaxSize())
         return
     }
@@ -358,40 +400,99 @@ private fun MovementPlayer(videoId: String, status: com.fitnesslink.fit.model.ap
     )
 }
 
-/** Slim translucent info card above the dock: meter row, identity row, target, previous weight, position, note. */
+/** A phone or VoIP call is ringing or under way. */
+private fun isInCall(context: Context): Boolean =
+    ((context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)?.mode ?: AudioManager.MODE_NORMAL) != AudioManager.MODE_NORMAL
+
+/**
+ * Translucent exercise panel above the transport bar (port of iOS `SessionInfoStrip`).
+ *
+ * Expanded, top to bottom: phase and the collapse chevron; the group badge; the exercise name with
+ * its info button; set / round, side, stopwatch and the edit menu; the target; the programmed weight,
+ * when there is one; last time, when there is history; the coach note.
+ *
+ * Collapsed, only what is needed mid-set: set / round, reps or countdown, side, and the chevron to
+ * open it again.
+ */
 @Composable
 private fun SessionInfoStrip(viewModel: InteractiveSessionViewModel, onInfo: () -> Unit, onEdit: (SessionEditAction) -> Unit) {
+    @Suppress("UNUSED_VARIABLE") val tick = viewModel.tick
     val task = viewModel.workoutTask
-    val isGrouped = task.isSuperset || task.isCircuit || task.isInterval
-    val previous = remember(task.id, viewModel.actualSetLogs[task.id]?.size) { viewModel.previousWeight }
+    val side = viewModel.currentSideLabel?.uppercase(Locale.US)
+    val target = viewModel.currentWorkTarget
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color.Black.copy(alpha = 0.45f)).padding(horizontal = 14.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color.Black.copy(alpha = 0.5f)).animateContentSize().padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
+        if (viewModel.isPanelCollapsed) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(viewModel.collapsedPositionText, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                // A timed set shows what is left of it; a rep set its target.
+                Text(if (viewModel.setTimerCountsDown) viewModel.setTimerText else target ?: viewModel.setTimerText,
+                    color = OrangeTheme, fontSize = 17.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                side?.let { Text(it, color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                Spacer(Modifier.weight(1f))
+                PanelChevron(isCollapsed = true) { viewModel.togglePanel() }
+            }
+            return@Column
+        }
+        val previous = remember(task.id, viewModel.actualSetLogs[task.id]?.size) { if (task.isMovement) viewModel.previousWeight else null }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(viewModel.phaseLabelText ?: "", color = Color.White.copy(alpha = 0.75f), fontSize = 11.sp, fontWeight = FontWeight.Black, letterSpacing = 1.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            PanelChevron(isCollapsed = false) { viewModel.togglePanel() }
+        }
+        if (task.isSuperset || task.isCircuit) WorkoutControlTopView(task, viewModel.currentRound)
+        if (!task.isMovement) return@Column
+
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(task.name, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            if (task.movementId != null) Icon(Icons.Filled.Info, contentDescription = "Movement info", tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(20.dp).clickable { onInfo() })
+        }
+        // A group's round is in its badge and a single set has no counter; then the target takes the
+        // counter's place beside the timer.
+        val headline = viewModel.setHeadlineText ?: side
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (isGrouped) WorkoutControlTopView(task, viewModel.currentRound)
-            else viewModel.setHeadlineText?.let { Text(it, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black, maxLines = 1) }
-            Spacer(Modifier.weight(1f))
-            if (task.isMovement) SetTimerLabel(viewModel.setTimerText, viewModel.setTimerCountsDown)
+            Box(Modifier.weight(1f)) {
+                if (headline != null) SetHeadline(headline, viewModel.currentSetNumber) else target?.let { TargetText(it) }
+            }
+            SetTimerLabel(viewModel.setTimerText, viewModel.setTimerCountsDown)
             // Hidden when the menu would open empty (FTNSSLNK-515).
             if (viewModel.hasEditMenuItems) {
                 SessionEditMenu(task.isMovement, viewModel.canSwapCurrentMovement, viewModel.canEditCurrentSets, viewModel.editCurrentSetsTitle,
-                    viewModel.canRemoveCurrentExercise, viewModel.isWorkoutEditable, viewModel.hasSessionOnlyEdits, onEdit)
+                    viewModel.canRemoveCurrentExercise, viewModel.isWorkoutEditable, viewModel.hasSessionOnlyEdits,
+                    isSessionOnly = viewModel.editScope == SessionWorkoutEditor.Scope.SESSION_ONLY, onAction = onEdit)
             }
         }
-        if (task.isMovement) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(task.name, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                if (task.movementId != null) Icon(Icons.Filled.Info, contentDescription = "Movement info", tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(20.dp).clickable { onInfo() })
-            }
-            viewModel.currentTargetText?.let { Text(it, color = OrangeTheme, fontSize = 17.sp, fontWeight = FontWeight.Black, maxLines = 1) }
-            previous?.let { Text(it.previousLine, color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+        if (headline != null) target?.let { TargetText(it) }
+        viewModel.currentProgrammedWeight?.let { weight ->
+            Text(buildAnnotatedString {
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(weight) }
+                withStyle(SpanStyle(color = Color.White.copy(alpha = 0.75f), fontSize = 13.sp)) { append(" · Programmed") }
+            }, color = Color.White, fontSize = 14.sp)
         }
-        val progress = viewModel.workoutProgressText
-        if (progress.isNotEmpty()) Text(progress, color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-        if (task.isMovement && !task.instructions.isNullOrBlank()) {
+        previous?.let { Text(it.lastTimeLine, color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+        if (!task.instructions.isNullOrBlank()) {
             HorizontalDivider(color = Color.White.copy(alpha = 0.2f))
             SessionNoteCard(task.instructions, label = "NOTES", maxLines = 2, isBordered = false)
         }
     }
+}
+
+@Composable
+private fun TargetText(text: String) =
+    Text(text, color = OrangeTheme, fontSize = 20.sp, fontWeight = FontWeight.Black, letterSpacing = 0.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+
+/** Scales up briefly when the set number changes, so a no-rest advance is unmistakable (FTNSSLNK-423). */
+@Composable
+private fun SetHeadline(text: String, setNumber: Int) {
+    val pulse = remember { Animatable(1f) }
+    var shown by remember { mutableStateOf(setNumber) }
+    LaunchedEffect(setNumber) {
+        if (shown == setNumber) return@LaunchedEffect
+        shown = setNumber
+        pulse.animateTo(1.15f, spring(dampingRatio = 0.6f))
+        pulse.animateTo(1f)
+    }
+    Text(text, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.graphicsLayer { scaleX = pulse.value; scaleY = pulse.value; transformOrigin = TransformOrigin(0f, 0.5f) })
 }
