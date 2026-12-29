@@ -72,6 +72,7 @@ import com.fitnesslink.fit.model.WeekdayPreset
 import com.fitnesslink.fit.push.rememberPushPermissionRequester
 import com.fitnesslink.fit.ui.theme.FLPrimary
 import com.fitnesslink.fit.ui.theme.FLTheme
+import com.fitnesslink.fit.ui.theme.OrangeTheme
 import com.fitnesslink.fit.viewmodel.SupportingHabitPicker
 import java.time.LocalTime
 
@@ -134,7 +135,7 @@ fun HabitStreakFlame(days: Int) {
     if (days <= 0) return
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp),
         modifier = Modifier.semantics { contentDescription = HabitSchedule.streakLabel(days) }) {
-        Icon(Icons.Filled.LocalFireDepartment, contentDescription = null, tint = Color(0xFFFF8A00), modifier = Modifier.size(16.dp))
+        Icon(Icons.Filled.LocalFireDepartment, contentDescription = null, tint = OrangeTheme, modifier = Modifier.size(16.dp))
         Text("$days", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
     }
 }

@@ -168,9 +168,8 @@ object BillingPresentation {
      * copy and the system sheet never disagree. Unknown input → "period".
      */
     fun periodName(isoPeriod: String?): String {
-        val match = PERIOD.matchEntire(isoPeriod?.trim().orEmpty()) ?: return "period"
-        val value = match.groupValues[1].toIntOrNull() ?: return "period"
-        val unit = when (match.groupValues[2]) {
+        val (value, code) = parsePeriod(isoPeriod) ?: return "period"
+        val unit = when (code) {
             "D" -> "day"
             "W" -> "week"
             "M" -> "month"
@@ -199,11 +198,10 @@ object BillingPresentation {
         return "Start $length free trial"
     }
 
-    /** "P7D" / "P1W" → "7-day", "P1M" → "1-month"; null when unparseable. */
+    /** "P7D" / "P1W" → "7-day", "P4W2D" → "30-day", "P1M" → "1-month"; null when unparseable. */
     fun trialLengthAdjective(isoPeriod: String): String? {
-        val match = PERIOD.matchEntire(isoPeriod.trim()) ?: return null
-        val value = match.groupValues[1].toIntOrNull() ?: return null
-        return when (match.groupValues[2]) {
+        val (value, code) = parsePeriod(isoPeriod) ?: return null
+        return when (code) {
             "D" -> "$value-day"
             "W" -> "${value * 7}-day"
             "M" -> "$value-month"
@@ -253,5 +251,22 @@ object BillingPresentation {
         return if (percent > 0) "SAVE $percent%" else null
     }
 
+    /**
+     * Count and unit ("D" / "W" / "M" / "Y") of an ISO-8601 period. Play can
+     * send day-based lengths as weeks plus days (30 days = "P4W2D"); those
+     * collapse to days. Null when unparseable.
+     */
+    private fun parsePeriod(isoPeriod: String?): Pair<Int, String>? {
+        val period = isoPeriod?.trim().orEmpty()
+        WEEKS_AND_DAYS.matchEntire(period)?.let { match ->
+            val weeks = match.groupValues[1].toIntOrNull() ?: return null
+            val days = match.groupValues[2].toIntOrNull() ?: return null
+            return weeks * 7 + days to "D"
+        }
+        val match = PERIOD.matchEntire(period) ?: return null
+        return (match.groupValues[1].toIntOrNull() ?: return null) to match.groupValues[2]
+    }
+
     private val PERIOD = Regex("^P(\\d+)([DWMY])$")
+    private val WEEKS_AND_DAYS = Regex("^P(\\d+)W(\\d+)D$")
 }

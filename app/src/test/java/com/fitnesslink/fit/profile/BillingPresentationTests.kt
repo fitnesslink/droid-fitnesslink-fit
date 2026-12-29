@@ -84,6 +84,7 @@ class BillingPresentationTests {
         assertEquals("year", BillingPresentation.periodName("P1Y"))
         assertEquals("week", BillingPresentation.periodName("P1W"))
         assertEquals("7 days", BillingPresentation.periodName("P7D"))
+        assertEquals("30 days", BillingPresentation.periodName("P4W2D"))
         assertEquals("period", BillingPresentation.periodName("bogus"))
     }
 
@@ -91,6 +92,7 @@ class BillingPresentationTests {
     fun `trial copy comes from the offer period`() {
         assertEquals("Start 7-day free trial", BillingPresentation.ctaText("P7D"))
         assertEquals("Start 7-day free trial", BillingPresentation.ctaText("P1W"))
+        assertEquals("Start 30-day free trial", BillingPresentation.ctaText("P4W2D"))
         assertEquals("Start 1-month free trial", BillingPresentation.ctaText("P1M"))
         assertEquals("Start free trial", BillingPresentation.ctaText("bogus"))
         assertEquals("Subscribe", BillingPresentation.ctaText(null))
@@ -118,6 +120,7 @@ class BillingPresentationTests {
         assertEquals("Try it free for 1 month", BillingPresentation.trialBannerTitle("P1M", listOf("P1M", "P1W")))
         assertEquals("Try it free for 1 week", BillingPresentation.trialBannerTitle(null, listOf(null, "P1W")))
         assertEquals("Try it free for 2 weeks", BillingPresentation.trialBannerTitle("P2W", emptyList()))
+        assertEquals("Try it free for 30 days", BillingPresentation.trialBannerTitle("P4W2D", emptyList()))
         assertNull(BillingPresentation.trialBannerTitle(null, listOf(null, null)))
         assertNull(BillingPresentation.trialBannerTitle("bogus", emptyList()))
     }
