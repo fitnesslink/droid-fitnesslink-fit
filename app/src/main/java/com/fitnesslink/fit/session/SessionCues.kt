@@ -783,9 +783,9 @@ object BlockCompletionCopy {
 
     fun subtitle(mode: IntervalMode, skipped: Boolean): String = if (skipped) "That's okay. Everything you did is saved." else when (mode) {
         IntervalMode.TABATA -> "You crushed it!"
-        IntervalMode.EMOM -> "You finished strong."
+        IntervalMode.EMOM -> "Great work! You finished strong."
         IntervalMode.AMRAP -> "Time's up! Great work!"
-        IntervalMode.HIIT -> "Great work!"
+        IntervalMode.HIIT -> "Great work. You finished your HIIT block."
     }
 
     fun spoken(mode: IntervalMode): String = when (mode) {

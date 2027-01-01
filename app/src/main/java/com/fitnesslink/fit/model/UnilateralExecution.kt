@@ -425,20 +425,22 @@ object IntervalSideCue {
     /** What to say / show as a work interval begins for [member]. [occurrence] is 1-based across the block. */
     fun workStart(member: WorkoutTask, mode: IntervalMode, occurrence: Int): Cue? {
         if (!member.isSequential) return null
-        return when (mode) {
-            IntervalMode.AMRAP, IntervalMode.EMOM -> Cue(UnilateralCopy.Cue.BOTH_SIDES, "Both sides")
-            IntervalMode.TABATA, IntervalMode.HIIT -> when (member.effectiveSideExecution(mode) ?: SideExecution.WITHIN_INTERVAL) {
-                SideExecution.WITHIN_INTERVAL -> Cue(UnilateralCopy.Cue.RIGHT_SIDE, "Right side")
-                SideExecution.ALTERNATE_ROUNDS ->
-                    if (IntervalSideAssignment.side(maxOf(1, occurrence)) == ExerciseSide.RIGHT) Cue(UnilateralCopy.Cue.RIGHT_SIDE, "Right side")
-                    else Cue(UnilateralCopy.Cue.LEFT_SIDE, "Left side")
-            }
+        // With a rep target the user decides when to change sides; a timed one is split by the clock.
+        if (!isClockDriven(member, mode)) return Cue(UnilateralCopy.Cue.BOTH_SIDES, "Both sides")
+        return when (member.effectiveSideExecution(mode) ?: SideExecution.WITHIN_INTERVAL) {
+            SideExecution.WITHIN_INTERVAL -> Cue(UnilateralCopy.Cue.RIGHT_SIDE, "Right side")
+            SideExecution.ALTERNATE_ROUNDS ->
+                if (IntervalSideAssignment.side(maxOf(1, occurrence)) == ExerciseSide.RIGHT) Cue(UnilateralCopy.Cue.RIGHT_SIDE, "Right side")
+                else Cue(UnilateralCopy.Cue.LEFT_SIDE, "Left side")
         }
     }
 
-    /** Midpoint switch inside one Tabata / HIIT work interval: true on the tick where the left half begins. */
+    private fun isClockDriven(member: WorkoutTask, mode: IntervalMode): Boolean =
+        mode == IntervalMode.TABATA || mode == IntervalMode.HIIT || (mode == IntervalMode.EMOM && member.usesDuration)
+
+    /** Midpoint switch inside one clock-driven work interval: true on the tick where the left half begins. */
     fun isMidpoint(member: WorkoutTask, mode: IntervalMode, remaining: Int, workSeconds: Int): Boolean {
-        if (!member.isSequential || (mode != IntervalMode.TABATA && mode != IntervalMode.HIIT)) return false
+        if (!member.isSequential || !isClockDriven(member, mode)) return false
         if ((member.effectiveSideExecution(mode) ?: SideExecution.WITHIN_INTERVAL) != SideExecution.WITHIN_INTERVAL) return false
         val left = IntervalSideAssignment.midpointSplit(workSeconds).second
         return left > 0 && remaining == left

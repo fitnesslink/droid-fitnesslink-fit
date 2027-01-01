@@ -548,6 +548,58 @@ class InteractiveModePRDTests {
         assertEquals("Previous goes back to the first side", TransportMode.SwitchingSides, vm.transportMode)
     }
 
+    // MARK: - What the panels say (Visual Mockup Companion v1.0)
+
+    @Test fun panelPositionCountsSetsOrRounds() {
+        assertEquals("SET 1 OF 3", makeVM(listOf(row(movement("A", sets = 3)))).panelPositionText)
+        assertEquals("ROUND 1 OF 4", makeVM(listOf(circuit(listOf("A", "B"), rounds = 4))).panelPositionText)
+    }
+
+    @Test fun restNamesTheMemberComingUp() {
+        val vm = makeVM(listOf(circuit(listOf("A", "B"), rounds = 2, memberRest = 20)))
+        vm.getNext()
+        assertEquals(RestKind.BETWEEN_MEMBERS, vm.activeRestKind)
+        assertEquals("Exercise 2 of 2", vm.restUpNextMemberText)
+    }
+
+    private fun cycles(row: TaskRow, sets: Int) = row.copy(task = row.task!!.copy(intervalSets = sets, intervalSetRestSeconds = 60))
+
+    @Test fun intervalPositionAndTargetText() {
+        val vm = makeVM(listOf(cycles(interval(IntervalMode.HIIT, listOf("A", "B"), work = 40, rest = 20, rounds = 2), sets = 3)))
+        val runner = vm.intervalRunner!!
+        runner.skip()
+        assertEquals("Cycle 1 of 3 • Round 1 of 2", runner.positionText)
+        assertEquals("HIIT works the whole interval", "40 Seconds", runner.targetText(runner.currentExercise!!))
+        runner.skip()
+        assertEquals(IntervalPhase.REST, runner.phase)
+        assertEquals("Cycle 1 of 3 • Round 2 of 2", runner.upcomingPositionText)
+        assertNull(runner.completedCycle)
+        runner.skip(); runner.skip()
+        assertEquals(IntervalPhase.BETWEEN_SETS_REST, runner.phase)
+        assertEquals(1, runner.completedCycle)
+        assertEquals("Cycle 2 of 3 • Round 1 of 2", runner.upcomingPositionText)
+    }
+
+    @Test fun emomRecoveryOffersNextInsteadOfSkip() {
+        val vm = makeVM(listOf(interval(IntervalMode.EMOM, listOf("A", "B"), rounds = 4, window = 240)))
+        val runner = vm.intervalRunner!!
+        runner.skip()
+        assertEquals("Cycle 1 of 2 • Round 1 of 4", runner.positionText)
+        assertEquals("10 Reps", runner.targetText(runner.currentExercise!!))
+        assertEquals(TransportMode.Interval, vm.transportMode)
+        assertFalse(vm.isIntervalRecovery)
+        runner.markEmomRoundDone()
+        assertEquals(TransportMode.IntervalRest, vm.transportMode)
+        assertTrue(vm.isIntervalRecovery)
+        assertNull("round 2 is still cycle 1", runner.completedCycle)
+    }
+
+    @Test fun preparationFactsDescribeTheBlock() {
+        val block = makeVM(listOf(cycles(interval(IntervalMode.HIIT, listOf("A", "B"), work = 40, rest = 20, rounds = 5), sets = 4)), prep = 10).preparationBlock!!
+        assertEquals(listOf("5 Rounds (per cycle)", "4 Cycles", "40 Seconds Work", "20 Seconds Rest"), block.facts.map { "${it.value} ${it.label}" })
+        assertEquals("1 Minute", block.cycleRest)
+    }
+
     // MARK: - Interval coaching (IM-08.14)
 
     @Test fun testIntervalCoachSaysOnlyWhatFits() {

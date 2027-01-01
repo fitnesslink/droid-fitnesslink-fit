@@ -8,14 +8,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material3.Icon
@@ -29,232 +28,218 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.fitnesslink.fit.model.EmomMath
-import com.fitnesslink.fit.model.IntervalMath
 import com.fitnesslink.fit.model.IntervalMode
 import com.fitnesslink.fit.model.IntervalPhase
-import com.fitnesslink.fit.model.RestType
-import com.fitnesslink.fit.model.TargetBasis
-import com.fitnesslink.fit.model.WorkoutTask
-import com.fitnesslink.fit.model.effectiveTargetBasis
+import com.fitnesslink.fit.model.IntervalSideAssignment
+import com.fitnesslink.fit.model.SideExecution
+import com.fitnesslink.fit.model.effectiveSideExecution
 import com.fitnesslink.fit.model.isUnilateralExecution
 import com.fitnesslink.fit.session.IntervalRunner
-import com.fitnesslink.fit.ui.theme.BlueTheme
+import com.fitnesslink.fit.session.SessionPrescription
 import com.fitnesslink.fit.ui.theme.FLPrimary
 import com.fitnesslink.fit.ui.theme.OrangeTheme
 import java.util.Locale
 
-// theme-exempt: always-dark player. The interval strip sits on the Interactive video, dark in
+// theme-exempt: always-dark player. The interval panel sits on the Interactive video, dark in
 // both modes as on iOS, so its white-on-dark palette is fixed.
 
 /**
- * Interval (HIIT / Tabata / EMOM / AMRAP) panel (port of iOS `IntervalOverlayView`): mode chip and
- * phase badge, the block's remaining time over a thin bar, the exercise or rest beside the big phase
- * countdown with the round counter under it, and the button that moves a rep-based block on (EMOM
- * Round Done, AMRAP Exercise Done). A timed exercise worked one side at a time has LEFT SIDE and RIGHT
- * SIDE either side of the timer. The runner drives the state machine; this view only renders. [tick]
- * is read only to recompose with the ticker; the parts below take the same runner every time, so they
- * must not be skipped or their numbers would freeze.
+ * Interval (HIIT / Tabata / EMOM / AMRAP) work panel, in place of the exercise panel (port of iOS
+ * `IntervalOverlayView`). Recoveries take the whole screen instead ([SessionCountdownStage]).
+ *
+ * Expanded: phase and chevron; the mode pill (and FINAL ROUND); the exercise; cycle / round; the target
+ * of a rep or timed round; what is left of the block; the work clock, with LEFT SIDE and RIGHT SIDE
+ * either side of it when the clock drives the sides; and the button that moves a rep-based round on
+ * (EMOM Round Done, AMRAP Exercise Done). Collapsed: block, position, target and clock only.
+ *
+ * The runner drives the state machine; this view only renders. [tick] is read only to recompose with
+ * the ticker; the parts below take the same runner every time, so they must not be skipped or their
+ * numbers would freeze.
  */
 @Composable
 fun IntervalOverlayView(
     runner: IntervalRunner,
     tick: Int,
+    /** "Right side" / "Left side" for the work interval on screen. */
     sideLabel: String?,
     phaseLabel: String?,
     isCollapsed: Boolean,
     onTogglePanel: () -> Unit,
+    onInfo: () -> Unit,
+    /** The ⋯ exercise menu; null when it would be empty. */
+    menu: (@Composable () -> Unit)?,
     onChanged: () -> Unit
 ) {
     @Suppress("UNUSED_VARIABLE") val t = tick
-    val mode = runner.intervalMode
-    val phaseStyle = phaseStyle(runner)
-    val isWork = runner.phase == IntervalPhase.WORK
-    // Only a clock-driven exercise names both sides: with reps, the user decides when to change.
+    val isAmrap = runner.intervalMode == IntervalMode.AMRAP
     val exercise = runner.currentExercise
-    val showsSides = isWork && sideLabel != null && exercise != null && (mode == IntervalMode.HIIT || mode == IntervalMode.TABATA || exercise.usesDuration)
+    // Only a clock-driven exercise names both sides: with reps, the user decides when to change.
+    val isClockDriven = runner.intervalMode == IntervalMode.HIIT || runner.intervalMode == IntervalMode.TABATA || exercise?.usesDuration == true
+    val side = sideLabel.takeIf { runner.phase == IntervalPhase.WORK && isClockDriven }
     Column(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color.Black.copy(alpha = 0.5f)).animateContentSize().padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        Modifier.fillMaxWidth().sessionPanel().animateContentSize().padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        if (!isCollapsed && phaseLabel != null) {
-            Text(phaseLabel, color = Color.White.copy(alpha = 0.75f), fontSize = 11.sp, fontWeight = FontWeight.Black, letterSpacing = 1.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Text(mode.displayName.uppercase(Locale.US), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Black, maxLines = 1,
-                modifier = Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.18f)).padding(horizontal = 10.dp, vertical = 4.dp))
-            val badge = Modifier.clip(CircleShape).let { m -> if (phaseStyle.outlined) m.border(1.5.dp, phaseStyle.color, CircleShape) else m.background(phaseStyle.color) }
-            Text(phaseStyle.text, color = if (phaseStyle.outlined) phaseStyle.color else Color.White, fontSize = 12.sp, fontWeight = FontWeight.Black, letterSpacing = 1.5.sp, maxLines = 1,
-                modifier = badge.padding(horizontal = 12.dp, vertical = 4.dp))
-            Text(if (!isCollapsed && isWork && runner.isFinalRound && mode != IntervalMode.AMRAP) "FINAL ROUND" else "",
-                color = OrangeTheme, fontSize = 12.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            if (isWork) PanelChevron(isCollapsed, onTogglePanel)
-        }
-        if (!isCollapsed) BlockProgress(runner)
         when {
-            showsSides -> Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
-                if (!isCollapsed) PhaseBody(runner)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SideText("LEFT SIDE", isActive = sideLabel == "Left side", Modifier.weight(1f))
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        BigCountdown(runner, isCollapsed)
-                        RoundIndicator(runner)
-                    }
-                    SideText("RIGHT SIDE", isActive = sideLabel == "Right side", Modifier.weight(1f))
-                }
-            }
-            isCollapsed -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.weight(1f)) { RoundIndicator(runner) }
-                BigCountdown(runner, isCollapsed = true)
-            }
-            else -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { PhaseBody(runner) }
-                if (runner.emomPlan != null) Box(Modifier.width(1.dp).height(64.dp).background(Color.White.copy(alpha = 0.25f)))
-                Column(horizontalAlignment = Alignment.End) {
-                    BigCountdown(runner, isCollapsed = false)
-                    RoundIndicator(runner)
-                }
+            !isCollapsed -> Expanded(runner, side, phaseLabel, isAmrap, onTogglePanel, onInfo, menu)
+            else -> {
+                PanelChevron(isCollapsed = true, onTogglePanel)
+                if (isAmrap) AmrapCollapsed(runner) else Collapsed(runner, side)
             }
         }
-        Controls(runner, onChanged)
+        DoneControl(runner, onChanged)
     }
 }
 
 @Composable
 @NonSkippableComposable
-private fun BlockProgress(runner: IntervalRunner) {
-    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Text("${IntervalMath.formatTime(runner.blockRemainingSeconds)} remaining", color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-        val total = maxOf(1, runner.blockTotalSeconds)
-        val done = (total - runner.blockRemainingSeconds).coerceIn(0, total)
-        Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.18f))) {
-            Box(Modifier.fillMaxWidth(done.toFloat() / total).fillMaxHeight().clip(CircleShape).background(OrangeTheme))
+private fun Expanded(runner: IntervalRunner, side: String?, phaseLabel: String?, isAmrap: Boolean, onTogglePanel: () -> Unit, onInfo: () -> Unit, menu: (@Composable () -> Unit)?) {
+    val exercise = runner.currentExercise
+    PanelPhaseRow(phaseLabel, onTogglePanel)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SessionPill(runner.intervalMode.displayName.uppercase(Locale.US))
+            if (runner.isFinalRound && runner.phase == IntervalPhase.WORK && !isAmrap) SessionPill("FINAL ROUND", isFilled = false)
         }
-    }
-}
-
-@Composable
-private fun SideText(text: String, isActive: Boolean, modifier: Modifier) {
-    Text(text, color = if (isActive) OrangeTheme else Color.White.copy(alpha = 0.5f), fontSize = 13.sp, fontWeight = FontWeight.Black, textAlign = TextAlign.Center,
-        modifier = modifier.semantics { contentDescription = if (isActive) "$text, now" else text })
-}
-
-/** m:ss for the current phase; tabular figures keep it from shifting as it counts. */
-@Composable
-@NonSkippableComposable
-private fun BigCountdown(runner: IntervalRunner, isCollapsed: Boolean) {
-    val s = maxOf(0, runner.secondsRemaining)
-    Text(String.format(Locale.US, "%d:%02d", s / 60, s % 60), color = Color.White, maxLines = 1, softWrap = false,
-        style = TextStyle(fontSize = if (isCollapsed) 40.sp else 60.sp, fontWeight = FontWeight.Black, fontFeatureSettings = "tnum"))
-}
-
-private data class PhaseStyle(val text: String, val color: Color, val outlined: Boolean)
-
-/** WORK orange · REST gray (blue in EMOM) · ACTIVE RECOVERY orange outline · FINAL RECOVERY, REST BETWEEN CYCLES and GET READY blue. */
-private fun phaseStyle(runner: IntervalRunner): PhaseStyle = when (runner.phase) {
-    IntervalPhase.PREPARE -> PhaseStyle("GET READY", BlueTheme, false)
-    IntervalPhase.WORK -> PhaseStyle("WORK", OrangeTheme, false)
-    IntervalPhase.REST -> when {
-        runner.emomPlan != null -> PhaseStyle("REST", BlueTheme, false)
-        runner.isFinalRecovery -> PhaseStyle("FINAL RECOVERY", BlueTheme, false)
-        runner.leadTask?.restType == RestType.ACTIVE_RECOVERY -> PhaseStyle("ACTIVE RECOVERY", OrangeTheme, true)
-        else -> PhaseStyle("REST", Color.Gray, false)
-    }
-    IntervalPhase.BETWEEN_SETS_REST -> PhaseStyle("REST BETWEEN CYCLES", BlueTheme, false)
-    IntervalPhase.DONE -> PhaseStyle("DONE", Color.Gray, false)
-}
-
-@Composable
-@NonSkippableComposable
-private fun RoundIndicator(runner: IntervalRunner) {
-    val emom = runner.emomPlan
-    if (emom != null) {
-        // "ROUND 2 / 20"; REST adds "CYCLE 1 / 10" above it when several exercises rotate. No cycle on WORK.
-        val round = runner.currentRound.coerceIn(1, emom.totalRounds)
-        Column(horizontalAlignment = Alignment.End) {
-            if (runner.phase == IntervalPhase.REST && emom.exerciseCount > 1) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("CYCLE", color = BlueTheme, fontSize = 13.sp, fontWeight = FontWeight.Black)
-                    Text("${emom.cycle(round)} / ${emom.cycles}", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black)
-                }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FitText(exercise?.name ?: "", Color.White, 22.sp, FontWeight.Bold, Modifier.weight(1f), maxLines = 2, minScale = 0.75f)
+            if (exercise?.movementId != null) SessionInfoButton(onInfo)
+        }
+        if (isAmrap) TargetText(runner)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PositionText(runner, Modifier.weight(1f, fill = false))
+                if (isAmrap) PassDots(runner)
             }
-            Text("ROUND $round / ${emom.totalRounds}", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black, maxLines = 1)
+            menu?.invoke()
         }
+        if (runner.emomPlan != null) TargetText(runner)
+        if (!isAmrap) BlockProgress(runner)
+    }
+    SessionDivider()
+    WorkClock(runner, side, isCollapsed = false)
+    if (isAmrap) BlockProgress(runner, showsTime = false)
+}
+
+@Composable
+@NonSkippableComposable
+private fun Collapsed(runner: IntervalRunner, side: String?) {
+    BlockProgress(runner, alignment = Alignment.CenterHorizontally)
+    PositionText(runner)
+    val target = if (runner.emomPlan != null && side == null) runner.currentExercise?.let { runner.targetText(it) } else null
+    if (target == null) {
+        WorkClock(runner, side, isCollapsed = true)
         return
     }
-    val cycle = if (runner.setsTotal > 1) "CYCLE ${maxOf(1, runner.currentSet)} OF ${runner.setsTotal} · " else ""
-    val text = when {
-        runner.intervalMode == IntervalMode.AMRAP -> "${cycle}ROUNDS COMPLETED: ${runner.roundsCompleted}"
-        runner.roundsTotal > 0 -> "${cycle}ROUND ${maxOf(1, runner.currentRound)} OF ${runner.roundsTotal}"
-        else -> return
+    SessionDivider()
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        FitText(target, OrangeTheme, 22.sp, FontWeight.ExtraBold, Modifier.weight(1f), maxLines = 2, textAlign = TextAlign.Center)
+        Box(Modifier.width(1.dp).height(52.dp).background(Color.White.copy(alpha = 0.3f)))
+        Box(Modifier.weight(1f)) { WorkClock(runner, null, isCollapsed = true) }
     }
-    Text(text, color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
 }
 
-/** The current exercise during work and the lead-in, the rest prompt during a recovery. */
 @Composable
 @NonSkippableComposable
-private fun PhaseBody(runner: IntervalRunner) {
-    val lead = runner.leadTask
-    val isEmom = runner.emomPlan != null
-    when (runner.phase) {
-        IntervalPhase.REST -> {
-            val name = lead?.restMovementName
-            when {
-                isEmom -> Text("REST", color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.Black, maxLines = 1)
-                runner.isFinalRecovery -> Text("Final Round Complete", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
-                lead?.restType == RestType.ACTIVE_RECOVERY && !name.isNullOrEmpty() -> Text(name.uppercase(Locale.US), color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 2)
-                else -> Text("REST", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black)
+private fun AmrapCollapsed(runner: IntervalRunner) {
+    PositionText(runner)
+    TargetText(runner)
+    SessionDivider()
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        WorkLabel(runner)
+        Box(Modifier.width(1.dp).height(36.dp).background(Color.White.copy(alpha = 0.35f)))
+        Countdown(runner, 46)
+        Text("TIME\nREMAINING", color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Bold)
+    }
+    BlockProgress(runner, showsTime = false)
+}
+
+/** "Complete 15 Reps" / "20 Seconds / Side". */
+@Composable
+@NonSkippableComposable
+private fun TargetText(runner: IntervalRunner) {
+    val exercise = runner.currentExercise ?: return
+    val target = runner.targetText(exercise) ?: return
+    FitText(if (exercise.usesDuration) target else "Complete $target", OrangeTheme, 20.sp, FontWeight.ExtraBold, minScale = 0.8f)
+}
+
+@Composable
+@NonSkippableComposable
+private fun PositionText(runner: IntervalRunner, modifier: Modifier = Modifier) = FitText(runner.positionText, Color.White, 15.sp, FontWeight.SemiBold, modifier, minScale = 0.8f, style = TabularFigures)
+
+/** This round's exercises: filled once confirmed. */
+@Composable
+@NonSkippableComposable
+private fun PassDots(runner: IntervalRunner) {
+    Row(Modifier.clearAndSetSemantics { }, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        runner.amrapPassStates.forEachIndexed { i, done ->
+            Box(Modifier.size(8.dp).clip(CircleShape).background(if (done == true) FLPrimary else Color.White.copy(alpha = if (i == runner.currentExerciseIndex) 0.9f else 0.3f)))
+        }
+    }
+}
+
+// MARK: - Work clock
+
+@Composable
+@NonSkippableComposable
+private fun WorkClock(runner: IntervalRunner, side: String?, isCollapsed: Boolean) {
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (side != null) SidePill("LEFT SIDE", isActive = side == "Left side", Modifier.weight(1f))
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                WorkLabel(runner)
+                // Leaves the side pills room for their words on small phones.
+                Countdown(runner, if (side != null) 44 else if (isCollapsed) 46 else 58)
             }
+            if (side != null) SidePill("RIGHT SIDE", isActive = side == "Right side", Modifier.weight(1f))
         }
-        IntervalPhase.BETWEEN_SETS_REST -> {
-            Text("CYCLE ${maxOf(1, runner.currentSet)} COMPLETE", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
-            Text("Rest, then start cycle ${runner.currentSet + 1} of ${runner.setsTotal}", color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 2)
-        }
-        else -> {
-            val exercise = runner.currentExercise ?: return
-            val isLeadIn = runner.phase == IntervalPhase.PREPARE
-            if (isLeadIn) Text("FIRST UP", color = Color.White.copy(alpha = 0.7f), fontSize = 11.sp, fontWeight = FontWeight.Black, letterSpacing = 1.5.sp)
-            Text(exercise.name.uppercase(Locale.US), color = Color.White, fontSize = if (isEmom) 20.sp else 17.sp, fontWeight = if (isEmom) FontWeight.Black else FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (isEmom) EmomMath.displayTarget(exercise)?.let { Text(it, color = Color.White.copy(alpha = 0.75f), fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) }
-            // AMRAP's target; HIIT / Tabata work the whole interval.
-            if (runner.intervalMode == IntervalMode.AMRAP) amrapTarget(exercise)?.let { Text(it, color = OrangeTheme, fontSize = 18.sp, fontWeight = FontWeight.Black) }
-            val notes = (if (isEmom) lead?.coachNotes else lead?.instructions)?.trim()
-            if (isLeadIn && !notes.isNullOrEmpty()) Text(notes, color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 3)
-        }
+        if (!isCollapsed) clockCaption(runner, side != null)?.let { Text(it, color = Color.White.copy(alpha = 0.9f), fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold) }
     }
 }
 
-/** "Complete 10 Reps" / "Complete 10 Reps / Side". */
-private fun amrapTarget(exercise: WorkoutTask): String? {
-    val target = EmomMath.displayTarget(exercise) ?: return null
-    val perSide = exercise.isUnilateralExecution && exercise.effectiveTargetBasis == TargetBasis.PER_SIDE
-    return "Complete ${target.split(" ").joinToString(" ") { word -> word.replaceFirstChar { it.uppercase(Locale.US) } }}" + if (perSide) " / Side" else ""
+/** Under the clock: how long the interval is. An EMOM says it in the target already. */
+private fun clockCaption(runner: IntervalRunner, showsSides: Boolean): String? {
+    if (runner.intervalMode == IntervalMode.AMRAP) return "TIME REMAINING"
+    if (runner.emomPlan != null || runner.phase != IntervalPhase.WORK) return null
+    val length = SessionPrescription.seconds(runner.plan.workSeconds)
+    val execution = runner.currentExercise?.effectiveSideExecution(runner.intervalMode) ?: SideExecution.WITHIN_INTERVAL
+    if (!showsSides || execution != SideExecution.WITHIN_INTERVAL) return length
+    val (right, left) = IntervalSideAssignment.midpointSplit(runner.plan.workSeconds)
+    return if (right == left) "$length TOTAL (${right}s per side)" else "$length TOTAL"
 }
 
 @Composable
 @NonSkippableComposable
-private fun Controls(runner: IntervalRunner, onChanged: () -> Unit) {
+private fun WorkLabel(runner: IntervalRunner) =
+    Text(if (runner.phase == IntervalPhase.PREPARE) "GET READY" else "WORK", color = OrangeTheme, fontSize = 16.sp, lineHeight = 19.sp, fontWeight = FontWeight.ExtraBold)
+
+@Composable
+@NonSkippableComposable
+private fun Countdown(runner: IntervalRunner, size: Int) =
+    Text(sessionClock(runner.secondsRemaining), color = Color.White, fontSize = size.sp, lineHeight = (size * 1.1f).sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false, style = TabularFigures)
+
+@Composable
+private fun SidePill(text: String, isActive: Boolean, modifier: Modifier) {
+    val spoken = text.lowercase(Locale.US).replaceFirstChar { it.uppercase(Locale.US) } + if (isActive) ", now" else ""
+    Box(
+        modifier.height(36.dp).clip(CircleShape).background(if (isActive) OrangeTheme else Color.White.copy(alpha = 0.12f))
+            .border(1.dp, if (isActive) Color.Transparent else Color.White.copy(alpha = 0.35f), CircleShape).padding(horizontal = 6.dp).clearAndSetSemantics { contentDescription = spoken },
+        contentAlignment = Alignment.Center
+    ) { FitText(text, if (isActive) Color.Black else Color.White.copy(alpha = 0.65f), 12.sp, FontWeight.ExtraBold) }
+}
+
+// MARK: - Done
+
+@Composable
+@NonSkippableComposable
+private fun DoneControl(runner: IntervalRunner, onChanged: () -> Unit) {
     if (runner.intervalMode == IntervalMode.AMRAP && runner.phase == IntervalPhase.WORK) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            val bothSides = runner.currentExercise?.isUnilateralExecution == true
-            DoneButton("Exercise Done", if (bothSides) "Finished both sides? Tap to continue." else "Finished your reps? Tap to continue.") { runner.confirmAmrapExercise(); onChanged() }
-            // This round's exercises: filled once confirmed.
-            val states = runner.amrapPassStates
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.clearAndSetSemantics { contentDescription = "Round ${runner.amrapPass}, exercise ${runner.currentExerciseIndex + 1} of ${states.size}" }) {
-                states.forEachIndexed { i, done ->
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(if (done == true) FLPrimary else Color.White.copy(alpha = if (i == runner.currentExerciseIndex) 0.9f else 0.3f)))
-                }
-            }
-        }
+        val bothSides = runner.currentExercise?.isUnilateralExecution == true
+        DoneButton("Exercise Done", if (bothSides) "Finished both sides? Tap to continue." else "Finished your reps? Tap to continue.") { runner.confirmAmrapExercise(); onChanged() }
     } else if (runner.canConfirmEmomRound) {
         // Rep targets only: the rest of the interval becomes REST. Time targets complete on their own.
         DoneButton("Round Done", "Finished your reps? Tap to rest.") { runner.markEmomRoundDone(); onChanged() }
@@ -264,13 +249,13 @@ private fun Controls(runner: IntervalRunner, onChanged: () -> Unit) {
 @Composable
 private fun DoneButton(title: String, helper: String, onClick: () -> Unit) {
     Column(
-        modifier = Modifier.padding(top = 4.dp).fillMaxWidth().height(58.dp).clip(CircleShape).background(Color.White).clickable(role = Role.Button) { onClick() },
+        modifier = Modifier.padding(top = 2.dp).widthIn(min = 240.dp).height(54.dp).clip(CircleShape).background(FLPrimary).clickable(role = Role.Button) { onClick() }.padding(horizontal = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = Color.Black, modifier = Modifier.size(20.dp))
-            Text(title, color = Color.Black, fontSize = 19.sp, lineHeight = 23.sp, fontWeight = FontWeight.Black)
+            Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+            Text(title, color = Color.White, fontSize = 18.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold)
         }
-        Text(helper, color = Color.Black.copy(alpha = 0.75f), fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium)
+        Text(helper, color = Color.White.copy(alpha = 0.9f), fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium)
     }
 }

@@ -47,7 +47,8 @@ Helper line above Done (`logHelperText`); null when saving moves nothing (timer 
 | pending log, more waiting | `Save your set and log {exercise}.` |
 | pending log, last | `Save your set and return to rest.` |
 
-The logger shows a compact rest bar (REST, mm:ss, Pause / Resume) while it is open over a rest.
+The logger shows a rest bar (label, mm:ss, Pause / Resume) while it is open over a rest: `REST TIME REMAINING` (green), `REST ENDING SOON`
+from 10 s (orange), `REST PAUSED` (orange, Resume filled).
 
 ## 2. Timed sets (IM-05-FR-001)
 
@@ -100,6 +101,8 @@ The answer is ignored when the session has moved on (`token`).
 ### 5.2 EMOM
 - **Round Done** (rep targets) → rest of the interval. Outcomes are written live; a completed occurrence is never overwritten.
 - Next with the round unconfirmed → `unconfirmed`; Skip Round → `skipped`. The last round finishes the block.
+- A **timed** target "per side", both sides in one round: work is twice the target (20 s / side = 40 s), capped at the interval. The clock
+  splits it like Tabata: right side first, left side from the midpoint. A rep target keeps "Both sides"; the user decides when to change.
 
 ### 5.3 AMRAP
 - **Exercise Done** confirms the exercise on screen and brings the next; the clock never stops.
@@ -114,9 +117,9 @@ Finished or skipped, every block stops on a screen that never advances by itself
 | | Title | Line | Spoken |
 |---|---|---|---|
 | Tabata | Tabata Complete! | You crushed it! | Tabata complete! You crushed it! |
-| EMOM | EMOM Complete! | You finished strong. | Great work! You finished strong. |
+| EMOM | EMOM Complete! | Great work! You finished strong. | Great work! You finished strong. |
 | AMRAP | AMRAP Complete! | Time's up! Great work! | Time's up! Great work! |
-| HIIT | HIIT Complete! | Great work! | HIIT complete! Great work! |
+| HIIT | HIIT Complete! | Great work. You finished your HIIT block. | HIIT complete! Great work! |
 | skipped / nothing performed | {mode} Skipped | That's okay. Everything you did is saved. | — |
 
 **Log Metrics** (outlined; only when something was performed) opens the logger per performed exercise, showing only the performed
@@ -126,7 +129,7 @@ celebrated, the workout summary does not celebrate again.
 ## 6. Pending logs (IM-07.7 / .8)
 
 During a rest between members or rounds, sets of this round completed but not logged. Never skipped ones.
-Card above the transport: one → `Log Set N` + exercise; several → `Log Round N` + `K exercises awaiting logging`.
+Card above the transport: one → `Log Set N` + exercise; several → `Log Round N` + their names, comma separated.
 
 ## 7. Transport, panel, progress
 
@@ -134,7 +137,8 @@ Card above the transport: one → `Log Set N` + exercise; several → `Log Round
 |---|---|
 | preparing | Previous · Pause · Skip |
 | resting | Previous · Pause · Skip Rest (`Start Now` between sides) |
-| first side of a rep set | Previous · Pause · Skip · Switch Sides |
+| EMOM recovery | Previous · Pause · Next |
+| first side of a rep set | Previous · Pause · Skip · Switch Sides; Log Set is shown dimmed and does nothing |
 | AMRAP | Previous · Pause · Skip |
 | interval | Previous · Pause · Skip · Next |
 | working | Previous · Pause · Skip · Next (second line `No Log`, in a group `Log Later`, none when logged) |
@@ -142,11 +146,22 @@ Card above the transport: one → `Log Set N` + exercise; several → `Log Round
 - Previous is disabled where there is nothing before. Resume is the filled primary button.
 - Panel: opens on each new set / phase, collapses after 10 s of work. Opened by hand it stays open for that set. Never collapses
   while logging, paused or waiting.
-- Collapsed: `SET 2/3` or `ROUND 1/4`, time or target, side.
+- Collapsed: `SET 2 OF 3` or `ROUND 1 OF 4`, time or target, side.
 - Expanded: target without load (`10 REPS / SIDE`), `{weight} · Programmed` only when programmed, `Last Time` line, notes.
 - Workout progress bar + % in the header from the first work on; hidden before.
 - Rest shows what comes next with position (`Set 2 of 3`, `Round 2 of 4 · Left side`), target and programmed weight, over that
   exercise's video.
+
+### Layout (Final Visual Mockup Companion v1.0)
+- Top to bottom: header (Playlist, workout name over elapsed time, voice, menu), progress line, stage, panel, transport, primary button.
+- Panels are dark, translucent and outlined. Primary actions are brand green; orange marks targets and work; the mockups' cyan is not used.
+- Prepare and every rest fill the stage: title, countdown ring, and an outlined panel with what comes next. The ring shrinks to fit;
+  when nothing fits, the stage scrolls. An interval block's introduction then puts a small ring beside the title.
+- Interval introduction: mode pill, fact tiles, rest between cycles, the first exercise and `View All N Exercises`.
+- Interval work: mode pill, exercise, position, time left in the block, and the work clock between `LEFT SIDE` / `RIGHT SIDE` when the clock
+  splits the sides. Recoveries name themselves (`Rest Between Rounds`, `Rest Between Cycles`, `Final Recovery`, EMOM
+  `Recover & Prepare for the Next Round`) and confirm with `Cycle N Complete` / `Final Round Complete`.
+- Completion: one outlined card with a badge on its top edge.
 
 ## 8. Pause, edits, End Workout (IM-13 / IM-15)
 

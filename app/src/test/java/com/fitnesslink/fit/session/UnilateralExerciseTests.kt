@@ -3,6 +3,7 @@ package com.fitnesslink.fit.session
 import com.fitnesslink.fit.model.ExecutionKind
 import com.fitnesslink.fit.model.ExerciseReplacement
 import com.fitnesslink.fit.model.ExerciseSide
+import com.fitnesslink.fit.model.EmomMath
 import com.fitnesslink.fit.model.IntervalMode
 import com.fitnesslink.fit.model.IntervalPlan
 import com.fitnesslink.fit.model.IntervalSideAssignment
@@ -226,6 +227,12 @@ class UnilateralExerciseTests {
         assertTrue(IntervalSideCue.isMidpoint(t, IntervalMode.HIIT, 20, 40))
         assertFalse(IntervalSideCue.isMidpoint(t, IntervalMode.HIIT, 21, 40))
         assertEquals("Complete both sides", IntervalSideCue.workStart(t, IntervalMode.EMOM, 1)?.spoken)
+        assertFalse("reps: the user decides", IntervalSideCue.isMidpoint(t, IntervalMode.EMOM, 30, 60))
+        val timed = t.copy(usesDuration = true, durationSeconds = 20)
+        assertEquals("20 seconds on each side", 40, EmomMath.workSeconds(timed, 60))
+        assertEquals("never longer than the interval", 30, EmomMath.workSeconds(timed, 30))
+        assertEquals("Right side", IntervalSideCue.workStart(timed, IntervalMode.EMOM, 1)?.spoken)
+        assertTrue(IntervalSideCue.isMidpoint(timed, IntervalMode.EMOM, 20, 40))
         t = t.copy(sideExecution = SideExecution.ALTERNATE_ROUNDS)
         assertEquals("Left side", IntervalSideCue.workStart(t, IntervalMode.HIIT, 2)?.spoken)
         assertFalse(IntervalSideCue.isMidpoint(t, IntervalMode.HIIT, 20, 40))

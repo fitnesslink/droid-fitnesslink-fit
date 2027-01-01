@@ -178,6 +178,9 @@ object SessionPrescription {
         return String.format(Locale.US, "%d:%02d", s / 60, s % 60)
     }
 
+    /** `30 Seconds` / `2 Minutes` / `1:30`. */
+    fun secondsTitle(s: Int): String = seconds(s).split(" ").joinToString(" ") { it.take(1) + it.drop(1).lowercase(Locale.US) }
+
     // MARK: - Structured blocks (FTNSSLNK-428)
 
     /**
@@ -201,8 +204,15 @@ object SessionPrescription {
             val detail: String
             val spokenDetail: String
             val memberMetric: (WorkoutTask) -> String?
+            val facts = mutableListOf<PreparationBlockSummary.Fact>()
+            fun fact(value: String, label: String) { facts.add(PreparationBlockSummary.Fact(value, label)) }
+            val cycleLabel = if (plan.sets == 1) "Cycle" else "Cycles"
             when (mode) {
                 IntervalMode.HIIT, IntervalMode.TABATA -> {
+                    fact("${plan.roundsPerSet}", if (plan.sets > 1) "Rounds (per cycle)" else "Rounds")
+                    fact("${plan.sets}", cycleLabel)
+                    fact(secondsTitle(plan.workSeconds), "Work")
+                    if (plan.restSeconds > 0) fact(secondsTitle(plan.restSeconds), "Rest")
                     val rounds = "${plan.roundsPerSet} ${if (plan.roundsPerSet == 1) "ROUND" else "ROUNDS"}"
                     val work = "${compactSeconds(plan.workSeconds)} WORK"
                     val rest = if (plan.restSeconds > 0) " / ${compactSeconds(plan.restSeconds)} REST" else ""
@@ -215,12 +225,21 @@ object SessionPrescription {
                 IntervalMode.EMOM -> {
                     // EMOM v2: one exercise per interval (plan.workSeconds = the interval; one set).
                     val rounds = plan.roundsPerSet
+                    val exercises = maxOf(1, range.count { !tasks[it].isRest })
+                    val cycles = (rounds + exercises - 1) / exercises
+                    fact(secondsTitle(plan.windowSeconds), "Total Duration")
+                    fact(secondsTitle(plan.workSeconds), "Interval Duration")
+                    fact("$rounds", "Total Rounds")
+                    if (exercises > 1) fact("$cycles", if (cycles == 1) "Cycle" else "Cycles")
                     detail = "${compactSeconds(plan.windowSeconds)} · ${compactSeconds(plan.workSeconds)} INTERVAL · $rounds ${if (rounds == 1) "ROUND" else "ROUNDS"}"
                     spokenDetail = "${VoicePhrase.spokenSeconds(plan.windowSeconds)}, one exercise every " +
                         "${VoicePhrase.spokenSeconds(plan.workSeconds)}, $rounds ${if (rounds == 1) "round" else "rounds"}"
                     memberMetric = { unit(it) }
                 }
                 IntervalMode.AMRAP -> {
+                    fact(secondsTitle(plan.windowSeconds), "Total Duration")
+                    fact("${movements.size}", if (movements.size == 1) "Exercise" else "Exercises")
+                    if (plan.sets > 1) fact("${plan.sets}", cycleLabel)
                     detail = "${compactSeconds(plan.windowSeconds)}$setsSuffix"
                     spokenDetail = "${VoicePhrase.spokenSeconds(plan.windowSeconds)}$spokenSets"
                     memberMetric = { unit(it) }
@@ -232,7 +251,9 @@ object SessionPrescription {
                 detail = detail,
                 members = movements.mapIndexed { i, t -> PreparationBlockSummary.Member(i + 1, t.name, memberMetric(t)) },
                 currentOrdinal = currentOrdinal,
-                spokenDetail = spokenDetail
+                spokenDetail = spokenDetail,
+                facts = facts,
+                cycleRest = if (plan.sets > 1 && plan.betweenSetsRestSeconds > 0) secondsTitle(plan.betweenSetsRestSeconds) else null
             )
         }
 
@@ -275,9 +296,15 @@ data class PreparationBlockSummary(
     /** `3 rounds` / `4 rounds, 30 seconds work, 15 seconds rest`. */
     val spokenDetail: String,
     /** Rounds of a superset / circuit. */
-    val rounds: Int = 1
+    val rounds: Int = 1,
+    /** How an interval block is built, one tile each, and the recovery between its cycles. Empty for supersets / circuits. */
+    val facts: List<Fact> = emptyList(),
+    val cycleRest: String? = null
 ) {
     val isInterval: Boolean get() = kind is Kind.Interval
+
+    /** "40 Seconds" over "Work". */
+    data class Fact(val value: String, val label: String)
 
     data class Member(val ordinal: Int, val name: String, val metric: String?)
 

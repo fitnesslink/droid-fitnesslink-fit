@@ -504,7 +504,12 @@ fun UniversalLogSheet(
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (doneHelper != null) {
-                    Text(doneHelper, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = FLTheme.colors.textSecondary, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                    val shape = RoundedCornerShape(14.dp)
+                    Row(Modifier.fillMaxWidth().clip(shape).background(PurpleTheme.copy(alpha = 0.18f)).border(1.dp, PurpleTheme.copy(alpha = 0.6f), shape).padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+                        Icon(Icons.Outlined.Info, contentDescription = null, tint = FLTheme.colors.textPrimary, modifier = Modifier.size(20.dp))
+                        Text(doneHelper, fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold, color = FLTheme.colors.textPrimary)
+                    }
                 }
                 PrimaryCapsuleButton("Done", height = 50) {
                     saveCompleteEntries()

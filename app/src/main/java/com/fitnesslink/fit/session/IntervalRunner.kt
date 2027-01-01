@@ -6,8 +6,11 @@ import com.fitnesslink.fit.model.IntervalMath
 import com.fitnesslink.fit.model.IntervalMode
 import com.fitnesslink.fit.model.IntervalPhase
 import com.fitnesslink.fit.model.IntervalPlan
+import com.fitnesslink.fit.model.TargetBasis
 import com.fitnesslink.fit.model.TaskRow
 import com.fitnesslink.fit.model.WorkoutTask
+import com.fitnesslink.fit.model.effectiveTargetBasis
+import com.fitnesslink.fit.model.isUnilateralExecution
 import com.fitnesslink.fit.workouts.programming.IntervalSequencer
 
 /**
@@ -364,6 +367,53 @@ class IntervalRunner(
 
     /** "CYCLE 1 / 10" counter value for the current round; null outside EMOM. */
     val emomCycle: Int? get() = emomPlan?.cycle(maxOf(1, currentRound))
+
+    // MARK: - Display text
+
+    /** "Cycle 1 of 4 • Round 2 of 5"; AMRAP "Round 2 • Exercise 1 of 3". Cycles show only when there is more than one. */
+    val positionText: String get() = positionText(maxOf(1, currentSet), maxOf(1, currentRound))
+
+    /** The position the recovery on screen leads to; its own when nothing follows it inside the block. */
+    val upcomingPositionText: String get() = nextSlot?.let { positionText(it.first, maxOf(1, it.second)) } ?: positionText
+
+    private fun positionText(set: Int, round: Int): String {
+        val parts = mutableListOf<String>()
+        val emom = emomPlan
+        if (emom != null) {
+            if (emom.exerciseCount > 1) parts.add("Cycle ${emom.cycle(round)} of ${emom.cycles}")
+        } else if (setsTotal > 1) {
+            parts.add("Cycle $set of $setsTotal")
+        }
+        if (plan.mode == IntervalMode.AMRAP) {
+            val isCurrent = set == maxOf(1, currentSet)
+            parts.add("Round ${if (isCurrent) amrapPass else 1}")
+            if (exercises.size > 1) parts.add("Exercise ${if (isCurrent) currentExerciseIndex + 1 else 1} of ${exercises.size}")
+        } else if (roundsTotal > 0) {
+            parts.add("Round ${minOf(round, roundsTotal)} of $roundsTotal")
+        }
+        return parts.joinToString(" • ")
+    }
+
+    /** The cycle a recovery closes: the between-cycles rest, or the EMOM rest before a new rotation. Null inside a cycle. */
+    val completedCycle: Int?
+        get() {
+            if (phase == IntervalPhase.BETWEEN_SETS_REST) return maxOf(1, currentSet)
+            val emom = emomPlan ?: return null
+            if (phase != IntervalPhase.REST || emom.exerciseCount <= 1 || currentRound >= emom.totalRounds) return null
+            return emom.cycle(currentRound).takeIf { emom.cycle(currentRound + 1) > it }
+        }
+
+    /** What one work interval asks of [task]: "15 Reps" / "40 Seconds" / "20 Seconds / Side". HIIT and Tabata work the whole interval. */
+    fun targetText(task: WorkoutTask): String? {
+        if (plan.mode == IntervalMode.HIIT || plan.mode == IntervalMode.TABATA) return SessionPrescription.secondsTitle(plan.workSeconds)
+        val seconds = EmomMath.timeTarget(task)
+        val target = when {
+            seconds != null -> SessionPrescription.secondsTitle(seconds)
+            task.reps > 0 -> "${task.reps} ${if (task.reps == 1) "Rep" else "Reps"}"
+            else -> return null
+        }
+        return target + if (task.isUnilateralExecution && task.effectiveTargetBasis == TargetBasis.PER_SIDE) " / Side" else ""
+    }
 
     /** True once the last round of the last set has begun. AMRAP: the last set's window. */
     val isFinalRound: Boolean

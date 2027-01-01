@@ -12,18 +12,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.RemoveCircle
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.Pending
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -54,7 +55,6 @@ import androidx.compose.ui.unit.sp
 import com.fitnesslink.fit.media.MediaRef
 import com.fitnesslink.fit.model.WeightUnit
 import com.fitnesslink.fit.model.WorkoutTask
-import com.fitnesslink.fit.workouts.WorkoutRowOps
 import com.fitnesslink.fit.model.api.Movement
 import com.fitnesslink.fit.network.ApiClient
 import com.fitnesslink.fit.session.MovementPerformanceLines
@@ -63,6 +63,7 @@ import com.fitnesslink.fit.ui.components.FLImageView
 import com.fitnesslink.fit.ui.theme.FLPrimary
 import com.fitnesslink.fit.ui.theme.FLTheme
 import com.fitnesslink.fit.viewmodel.SessionEditAction
+import com.fitnesslink.fit.workouts.WorkoutRowOps
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -97,12 +98,12 @@ fun SessionEditMenu(
 ) {
     var open by remember { mutableStateOf(false) }
     Box {
-        Icon(Icons.Filled.MoreVert, contentDescription = "Edit workout", tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(32.dp).clickable { open = true }.padding(6.dp)) // theme-exempt: always-dark player (sits on the Interactive video)
+        Icon(Icons.Outlined.Pending, contentDescription = "Edit workout", tint = Color.White, modifier = Modifier.size(32.dp).clip(CircleShape).clickable { open = true }.padding(3.dp)) // theme-exempt: always-dark player (sits on the Interactive video)
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             if (isMovement) {
                 Text("THIS EXERCISE", color = FLTheme.colors.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-                if (canSwap) DropdownMenuItem(text = { Text("Swap Exercise") }, leadingIcon = { Icon(Icons.Filled.SwapHoriz, null) }, onClick = { open = false; onAction(SessionEditAction.Swap) })
                 if (canEditSets) DropdownMenuItem(text = { Text(editSetsTitle) }, leadingIcon = { Icon(Icons.Filled.Tune, null) }, onClick = { open = false; onAction(SessionEditAction.EditSets) })
+                if (canSwap) DropdownMenuItem(text = { Text("Replace Exercise") }, leadingIcon = { Icon(Icons.Filled.SwapHoriz, null) }, onClick = { open = false; onAction(SessionEditAction.Swap) })
                 if (canRemove) DropdownMenuItem(text = { Text("Remove Exercise", color = sessionDestructive) }, leadingIcon = { Icon(Icons.Filled.Delete, null, tint = sessionDestructive) }, onClick = { open = false; onAction(SessionEditAction.Remove) })
             }
             if (!isWorkoutEditable) {

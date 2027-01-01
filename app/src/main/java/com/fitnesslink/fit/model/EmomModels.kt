@@ -127,10 +127,12 @@ object EmomMath {
     /** The member's timed target in seconds, null when rep-based or unset. */
     fun timeTarget(task: WorkoutTask): Int? = if (task.usesDuration) task.durationSeconds?.takeIf { it > 0 } else null
 
-    /** Length of the WORK phase for [task] in an [intervalSeconds] round (§7.2). */
+    /** Length of the WORK phase for [task] in an [intervalSeconds] round (§7.2). "20 seconds / side" done in one round is 40 seconds of work. */
     fun workSeconds(task: WorkoutTask, intervalSeconds: Int): Int {
         if (!task.usesDuration) return intervalSeconds
-        return minOf(timeTarget(task) ?: intervalSeconds, intervalSeconds)
+        val target = timeTarget(task) ?: return intervalSeconds
+        val isBothSides = task.effectiveSideExecution(IntervalMode.EMOM) == SideExecution.WITHIN_INTERVAL
+        return minOf(if (isBothSides) task.activeSeconds(target) else target, intervalSeconds)
     }
 
     /** True when no target is set (reps 0 and not duration-mode, or duration-mode with no duration). */

@@ -318,8 +318,6 @@ class InteractiveSessionViewModel : ViewModel() {
     val preparationBlock: PreparationBlockSummary? get() = if (isPreparing && workoutTasks.isNotEmpty()) SessionPrescription.block(workoutTasks, position) else null
     val countdownSecondsRemaining: Int get() = maxOf(restSecondsRemaining, 0)
     val countdownTotalSeconds: Int get() = maxOf(restTotalSeconds, 0)
-    val currentPhaseName: String?
-        get() = workoutTasks.getOrNull(position)?.let { SessionTransitionEngine.phaseDisplayName(it.phaseName).ifEmpty { null } }
     private val restUpNextIndex: Int? get() = if (isPreparing) null else upNext?.taskId?.let { id -> workoutTasks.indexOfFirst { it.id == id }.takeIf { it >= 0 } }
     val restUpNextStructureLabel: String?
         get() {
@@ -357,6 +355,15 @@ class InteractiveSessionViewModel : ViewModel() {
                 else -> if (task.sets > 1) "Set ${target.set} of ${task.sets}" else null
             }
             return listOfNotNull(place, side).joinToString(" · ").ifEmpty { null }
+        }
+    /** "Exercise 2 of 3" inside the superset / circuit coming up; null for a loose exercise. */
+    val restUpNextMemberText: String?
+        get() {
+            val target = afterRest?.targetCursor?.position ?: return null
+            if (workoutTasks.getOrNull(target)?.isInterval != false) return null
+            val members = (engine.groupRange(target) ?: return null).filter { workoutTasks[it].isMovement }
+            val index = members.indexOf(target)
+            return if (members.size > 1 && index >= 0) "Exercise ${index + 1} of ${members.size}" else null
         }
     /** The exercise whose video plays behind a rest: the one coming up. */
     val restVideoTask: WorkoutTask?
@@ -493,12 +500,6 @@ class InteractiveSessionViewModel : ViewModel() {
         return Triple(first, currentRound + 1, rounds)
     }
 
-    val showsUpNextCard: Boolean
-        get() {
-            val runner = intervalRunner ?: return false
-            return upNext != null && runner.phase != IntervalPhase.DONE && runner.phase != IntervalPhase.WORK
-        }
-
     private fun descriptor(task: WorkoutTask, kind: UpNextDescriptor.Kind, prescription: String? = null, detail: String? = null, startsIn: Int?): UpNextDescriptor? {
         if (task.name.isEmpty()) return null
         return UpNextDescriptor(task.id, task.name, task.movementThumbnailId ?: task.movementImageId, prescription, kind, detail, startsIn)
@@ -531,12 +532,6 @@ class InteractiveSessionViewModel : ViewModel() {
             if (total <= 0 || workoutTasks.isEmpty()) return ""
             val done = (0..minOf(position, workoutTasks.size - 1)).count { workoutTasks[it].isMovement }
             return "Exercise ${maxOf(done, 1)} of $total"
-        }
-    val setHeadlineText: String?
-        get() {
-            if (!(workoutTask.isMovement && !workoutTask.isInterval && workoutTask.groupId.isEmpty() && intervalRunner == null && workoutTask.sets > 1)) return null
-            val head = "SET $currentSet OF ${workoutTask.sets}"
-            return currentSide?.let { "$head · ${if (it == ExerciseSide.RIGHT) "RIGHT" else "LEFT"}" } ?: head
         }
     val exerciseProgressText: String?
         get() {
@@ -1327,6 +1322,8 @@ class InteractiveSessionViewModel : ViewModel() {
         object SwitchingSides : TransportMode()
         object Amrap : TransportMode()
         object Interval : TransportMode()
+        /** EMOM recovery: Next starts the next round. */
+        object IntervalRest : TransportMode()
         /** [detail] is Next's second line. */
         data class Working(val detail: String?) : TransportMode()
     }
@@ -1336,7 +1333,7 @@ class InteractiveSessionViewModel : ViewModel() {
             if (isPreparing) return TransportMode.Preparing
             intervalRunner?.let { runner ->
                 return when (runner.phase) {
-                    IntervalPhase.REST, IntervalPhase.BETWEEN_SETS_REST -> if (runner.emomPlan == null) TransportMode.Resting else TransportMode.Interval
+                    IntervalPhase.REST, IntervalPhase.BETWEEN_SETS_REST -> if (runner.emomPlan == null) TransportMode.Resting else TransportMode.IntervalRest
                     else -> if (runner.intervalMode == IntervalMode.AMRAP) TransportMode.Amrap else TransportMode.Interval
                 }
             }
@@ -1346,9 +1343,13 @@ class InteractiveSessionViewModel : ViewModel() {
             return TransportMode.Working(if (currentGroupRange() == null) "No Log" else "Log Later")
         }
 
-    /** "SET 2/3" / "ROUND 1/4" for the collapsed panel. */
-    val collapsedPositionText: String
-        get() = currentGroupRange()?.let { "ROUND $currentRound/${engine.groupRounds(it)}" } ?: "SET $currentSet/${maxOf(workoutTask.sets, 1)}"
+    /** "SET 2 OF 3" / "ROUND 1 OF 4" for the exercise panel. */
+    val panelPositionText: String
+        get() = currentGroupRange()?.let { "ROUND $currentRound OF ${engine.groupRounds(it)}" } ?: "SET $currentSet OF ${maxOf(workoutTask.sets, 1)}"
+
+    /** The interval block is in one of its recoveries, which take the whole screen like any other rest. */
+    val isIntervalRecovery: Boolean
+        get() = intervalRunner?.phase.let { it == IntervalPhase.REST || it == IntervalPhase.BETWEEN_SETS_REST }
 
     // MARK: - Skip (IM-07 / IM-08)
 

@@ -1,6 +1,7 @@
 package com.fitnesslink.fit.ui.session
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -36,6 +37,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -103,23 +105,34 @@ private fun SettingsToggle(title: String, detail: String?, isOn: Boolean, enable
     }
 }
 
-/** The recovery clock pinned above the logger, so a rest is never out of sight while its sets are being logged. */
+/**
+ * The recovery clock pinned above the logger, so a rest is never out of sight while its sets are being
+ * logged. Orange for the last ten seconds; Pause / Resume stays within reach throughout.
+ */
 @Composable
 fun LoggerRestBar(viewModel: InteractiveSessionViewModel) {
     @Suppress("UNUSED_VARIABLE") val tick = viewModel.tick
     val seconds = viewModel.countdownSecondsRemaining
     val paused = viewModel.isVideoPaused
-    Row(Modifier.fillMaxWidth().background(FLTheme.colors.surface).padding(horizontal = 18.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f).clearAndSetSemantics { contentDescription = "Rest, $seconds seconds remaining" }) {
-            Text("REST", color = FLTheme.colors.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Black, letterSpacing = 1.5.sp)
-            Text(String.format(Locale.US, "%02d:%02d", seconds / 60, seconds % 60), color = if (seconds <= 10) OrangeTheme else FLTheme.colors.textPrimary, fontSize = 26.sp, fontWeight = FontWeight.Black)
-        }
+    val ending = !paused && seconds <= 10
+    val tint = if (paused || ending) OrangeTheme else FLPrimary
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        Modifier.fillMaxWidth().background(FLTheme.colors.surface).padding(horizontal = 16.dp, vertical = 6.dp).clip(shape).background(tint.copy(alpha = 0.14f)).border(1.5.dp, tint, shape)
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(if (paused) "REST PAUSED" else if (ending) "REST ENDING SOON" else "REST TIME REMAINING", color = FLTheme.colors.textPrimary, fontSize = 12.sp, lineHeight = 15.sp,
+            fontWeight = FontWeight.ExtraBold, maxLines = 2, modifier = Modifier.weight(1f))
+        Text(String.format(Locale.US, "%02d:%02d", seconds / 60, seconds % 60), color = tint, fontSize = 26.sp, lineHeight = 31.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false,
+            style = TextStyle(fontFeatureSettings = "tnum"), modifier = Modifier.clearAndSetSemantics { contentDescription = "$seconds seconds" })
+        val content = if (paused) FLTheme.colors.onBrand else FLTheme.colors.textPrimary
         Row(
-            Modifier.height(40.dp).clip(CircleShape).background(FLTheme.colors.textSecondary.copy(alpha = 0.15f)).clickable(role = Role.Button) { viewModel.toggleVideoState() }.padding(horizontal = 14.dp),
+            Modifier.height(38.dp).clip(CircleShape).background(if (paused) FLPrimary else FLTheme.colors.textSecondary.copy(alpha = 0.18f)).clickable(role = Role.Button) { viewModel.toggleVideoState() }.padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Icon(if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause, contentDescription = null, tint = FLTheme.colors.textPrimary, modifier = Modifier.size(18.dp))
-            Text(if (paused) "Resume" else "Pause", color = FLTheme.colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Icon(if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause, contentDescription = null, tint = content, modifier = Modifier.size(18.dp))
+            Text(if (paused) "Resume" else "Pause", color = content, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
         }
     }
 }
