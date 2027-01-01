@@ -1,5 +1,6 @@
 package com.fitnesslink.fit.session
 
+import com.fitnesslink.fit.model.IntervalMode
 import com.fitnesslink.fit.session.SessionCueOutput.Beep
 import com.fitnesslink.fit.session.SessionCueOutput.Chime
 import com.fitnesslink.fit.session.SessionCueOutput.Ding
@@ -12,7 +13,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Port of iOS `SessionCueTests` (FTNSSLNK-415) minus the AVSpeech-specific voice checks. */
+/** Port of iOS `SessionCueTests` (FTNSSLNK-415) with the wording of the recorded coach. */
 class SessionCueTests {
 
     private val allOn = SessionCuePolicy()
@@ -22,8 +23,8 @@ class SessionCueTests {
     @Test fun testPrepStartSpeaksUpNextAfterAnyPhaseChange() {
         val plain = allOn.outputs(SessionCueEvent.PrepStarted("Barbell Squat", "3 sets of 10 reps", null))
         assertEquals(listOf(Haptic(SessionHaptic.TRANSITION), Speak(VoicePhrase.UpNext("Barbell Squat", "3 sets of 10 reps"))), plain)
-        assertEquals("Up next: Barbell Squat, 3 sets of 10 reps. Get ready.", VoicePhrase.UpNext("Barbell Squat", "3 sets of 10 reps").text)
-        assertEquals("Up next: Rest. Get ready.", VoicePhrase.UpNext("Rest", null).text)
+        assertEquals("Coming up, Barbell Squat. 3 sets of 10 reps. Get ready.", VoicePhrase.UpNext("Barbell Squat", "3 sets of 10 reps").text)
+        assertEquals("Coming up, Rest. Get ready.", VoicePhrase.UpNext("Rest", null).text)
 
         val boundary = allOn.outputs(SessionCueEvent.PrepStarted("Plank", "30 seconds", PhaseChangeCue("Warm-Up", "Exercises")))
         assertEquals(listOf(
@@ -36,7 +37,7 @@ class SessionCueTests {
 
     /** Interactive Mode PRD IM-10.3: introduction (once) → phase → structure (or exercise) → target. */
     @Test fun testIntroductionComesFirstThenPhaseThenStructure() {
-        val structure = "Superset, 3 rounds. First exercise: Bench Press, 10 reps. Second exercise: Row, 10 reps."
+        val structure = "Next up, a 3-round superset. First exercise: Bench Press, 10 reps. Second exercise: Row, 10 reps."
         val entry = allOn.outputs(SessionCueEvent.PrepStarted("Bench Press", null, PhaseChangeCue("Warm-Up", "Strength"), structure, intro = "Let's get to work!"))
         assertEquals(listOf(
             Haptic(SessionHaptic.TRANSITION),
@@ -44,16 +45,18 @@ class SessionCueTests {
             Speak(VoicePhrase.PhaseTransition("Warm-Up", "Strength")),
             Speak(VoicePhrase.UpNext("Bench Press", null, structure, isFirst = true))
         ), entry)
-        assertEquals("First up: Squat, 10 reps. Get ready.", VoicePhrase.UpNext("Squat", "10 reps", isFirst = true).text)
+        assertEquals("First up, Squat. 10 reps. Get ready.", VoicePhrase.UpNext("Squat", "10 reps", isFirst = true).text)
         assertEquals(
             "the structure replaces the single exercise",
-            "Up next: Superset, 3 rounds. First exercise: Bench Press, 10 reps. Get ready.",
-            VoicePhrase.UpNext("Bench Press", null, "Superset, 3 rounds. First exercise: Bench Press, 10 reps.").text
+            "Next up, a 3-round superset. First exercise: Bench Press, 10 reps. Get ready.",
+            VoicePhrase.UpNext("Bench Press", null, "Next up, a 3-round superset. First exercise: Bench Press, 10 reps.").text
         )
+        assertEquals("Coming up, HIIT, 4 rounds. Get ready.", VoicePhrase.UpNext("Burpee", null, "HIIT, 4 rounds.").text)
+        assertEquals("Round 2 of 3. Row. 10 reps. Get ready.", VoicePhrase.UpNext("Row", null, "Round 2 of 3. Row. 10 reps").text)
     }
 
     @Test fun testRestBlockNamesTheNextPhaseAndASetAdvanceIsSpoken() {
-        assertEquals("Rest, 1 minute. Next phase: Core. Up next: Ab Crunch, 3 of 10.", VoicePhrase.RestFor(60, "Ab Crunch, 3 of 10", "Core").text)
+        assertEquals("Rest for 1 minute. Next phase: Core. Coming up, Ab Crunch, 3 of 10.", VoicePhrase.RestFor(60, "Ab Crunch, 3 of 10", "Core").text)
         // A minute or more names the exercise at 20 s instead (IM-10).
         assertEquals(
             listOf(Ding, Haptic(SessionHaptic.TRANSITION), Speak(VoicePhrase.RestFor(60, null, "Core"))),
@@ -61,8 +64,10 @@ class SessionCueTests {
         )
         assertEquals(listOf(Haptic(SessionHaptic.TRANSITION), Speak(VoicePhrase.SetAdvanced(2, 3))), allOn.outputs(SessionCueEvent.SetAdvanced(2, 3)))
         assertEquals("Set 2 of 3", VoicePhrase.SetAdvanced(2, 3).text)
-        assertEquals("Great work! Starting set 2. 10 reps at 85 pounds.", VoicePhrase.SetAdvanced(2, 3, "10 reps at 85 pounds").text)
-        assertEquals("Great work! Final set. 10 reps.", VoicePhrase.SetAdvanced(3, 3, "10 reps").text)
+        assertEquals("Set 2 of 3. 10 reps at 85 pounds.", VoicePhrase.SetAdvanced(2, 3, "10 reps at 85 pounds").text)
+        assertEquals("Set 3 of 3. 10 reps.", VoicePhrase.SetAdvanced(3, 3, "10 reps").text)
+        assertEquals(line("Final set. Let's finish strong!", VoiceCategory.MOTIVATIONAL), allOn.outputs(SessionCueEvent.SetAdvanced(3, 3, push = CoachLines.finalSet[0])).last())
+        assertEquals(line("Straight into Row. 10 reps.", VoiceCategory.INSTRUCTIONAL), allOn.outputs(SessionCueEvent.ExerciseStarted("Row", "10 reps")).last())
         assertEquals("waits for a trailing '1', never cuts it", VoicePhrase.Priority.QUEUE, VoicePhrase.SetAdvanced(2, 3).priority)
     }
 
@@ -80,12 +85,13 @@ class SessionCueTests {
 
     @Test fun testRestAnnouncesLengthAndUpNextThenCountsDown() {
         assertEquals(
-            listOf(Ding, Haptic(SessionHaptic.TRANSITION), Speak(VoicePhrase.RestFor(30, "Set 2, Barbell Squat"))),
-            allOn.outputs(SessionCueEvent.RestStarted(30, "Set 2, Barbell Squat"))
+            listOf(Ding, Haptic(SessionHaptic.TRANSITION), Speak(VoicePhrase.RestFor(30, "Barbell Squat. Set 2 of 3"))),
+            allOn.outputs(SessionCueEvent.RestStarted(30, "Barbell Squat. Set 2 of 3"))
         )
-        assertEquals("Rest, 30 seconds. Up next: Set 2, Barbell Squat.", VoicePhrase.RestFor(30, "Set 2, Barbell Squat").text)
-        assertEquals("Rest, 1 minute 30 seconds.", VoicePhrase.RestFor(90, null).text)
-        assertEquals("Rest, 2 minutes. Up next: Bench.", VoicePhrase.RestFor(120, "Bench").text)
+        assertEquals("Rest for 30 seconds. Coming up, Barbell Squat. Set 2 of 3.", VoicePhrase.RestFor(30, "Barbell Squat. Set 2 of 3").text)
+        assertEquals("Rest for 1 minute 30 seconds.", VoicePhrase.RestFor(90, null).text)
+        assertEquals("Rest for 2 minutes. Coming up, Bench.", VoicePhrase.RestFor(120, "Bench").text)
+        assertEquals("Rest for 30 seconds. Round 2 of 3. Bench.", VoicePhrase.RestFor(30, "Round 2 of 3. Bench").text)
         assertEquals(listOf(Beep, Speak(VoicePhrase.Two)), allOn.outputs(SessionCueEvent.RestTick(2, 30)))
         assertEquals(emptyList<SessionCueOutput>(), allOn.outputs(SessionCueEvent.RestTick(10, 30)))
     }
@@ -93,46 +99,33 @@ class SessionCueTests {
     /** IM-10 recovery table. */
     @Test fun testRecoveryCoachingFollowsTheLengthOfTheRest() {
         fun said(total: Int): Map<Int, String> =
-            (1 until total).mapNotNull { s -> RecoveryCoach.line(s, total, "Squat")?.let { s to it.first } }.toMap()
+            (1 until total).mapNotNull { s -> RecoveryCoach.line(s, total, "Squat", "Recovery is part of the work.")?.let { s to it.first } }.toMap()
         assertEquals(emptyMap<Int, String>(), said(5))
         assertEquals(mapOf(3 to "3", 2 to "2", 1 to "1"), said(10))
         assertEquals(setOf(5, 4, 3, 2, 1), said(30).keys)
-        assertEquals("Ten seconds.", said(45)[10])
-        assertEquals(setOf(70, 20, 10, 5, 4, 3, 2, 1), said(90).keys)
-        assertEquals("Up next: Squat.", said(90)[20])
+        assertEquals("Ten seconds remaining.", said(45)[10])
+        assertEquals(setOf(70, 60, 20, 10, 5, 4, 3, 2, 1), said(90).keys)
+        assertEquals("Coming up, Squat.", said(90)[20])
+        assertEquals("Recovery is part of the work.", said(90)[70])
+        assertEquals("You have 1 minute left to recover.", said(90)[60])
     }
 
     @Test fun testTimedSetHalfwayThenBeepsThenDone() {
         assertEquals(listOf(Speak(VoicePhrase.Halfway)), allOn.outputs(SessionCueEvent.TimedSetTick(20, 40)))
         assertEquals(emptyList<SessionCueOutput>(), allOn.outputs(SessionCueEvent.TimedSetTick(19, 40)))
-        assertEquals(listOf(line("Ten seconds.", VoiceCategory.TIMING)), allOn.outputs(SessionCueEvent.TimedSetTick(10, 40)))
+        assertEquals(listOf(line("Ten seconds remaining.", VoiceCategory.TIMING)), allOn.outputs(SessionCueEvent.TimedSetTick(10, 40)))
         assertEquals(listOf(Beep, Speak(VoicePhrase.Three)), allOn.outputs(SessionCueEvent.TimedSetTick(3, 40)))
         assertEquals("too short for a halfway call", emptyList<SessionCueOutput>(), allOn.outputs(SessionCueEvent.TimedSetTick(15, 30)))
         assertEquals("no room to count aloud", listOf(Beep), allOn.outputs(SessionCueEvent.TimedSetTick(2, 5)))
         assertEquals(listOf(Ding, Haptic(SessionHaptic.TRANSITION), Speak(VoicePhrase.Done)), allOn.outputs(SessionCueEvent.TimedSetEnded))
-        assertEquals("Done", VoicePhrase.Done.text)
-    }
-
-    @Test fun testSpokenTextSoftensPunctuationButLeavesCanonicalTextAlone() {
-        val prep = VoicePhrase.UpNext("Barbell Squat", "3 sets of 10 reps")
-        assertEquals("Up next: Barbell Squat, 3 sets of 10 reps. Get ready.", prep.text)
-        assertEquals("Up next, Barbell Squat, 3 sets of 10 reps. Get ready.", prep.spokenText)
-        assertEquals("Rest, 1 minute. Next phase, Core. Up next, Set 2, Ab Crunch.", VoicePhrase.RestFor(60, "Set 2 — Ab Crunch", "Core").spokenText)
-        assertEquals("3", VoicePhrase.Three.spokenText)
-    }
-
-    @Test fun testLongPhrasesReadSlowerThanShortCues() {
-        assertEquals(1.0f, VoicePhrase.Three.speechRate)
-        assertEquals(1.0f, VoicePhrase.Begin.speechRate)
-        assertTrue(VoicePhrase.UpNext("Squat", null).speechRate < 1.0f)
-        assertTrue(VoicePhrase.RestFor(30, null).speechRate < 1.0f)
+        assertEquals("Time's up.", VoicePhrase.Done.text)
     }
 
     @Test fun testSkipIsAToneWithoutSpeechAndCompleteIsAChime() {
         assertEquals(listOf(Tone, Haptic(SessionHaptic.SELECTION)), allOn.outputs(SessionCueEvent.Skipped))
-        assertEquals(listOf(Chime, Haptic(SessionHaptic.CELEBRATION), Speak(VoicePhrase.WorkoutComplete)), allOn.outputs(SessionCueEvent.WorkoutComplete()))
+        assertEquals(listOf(Chime, Haptic(SessionHaptic.CELEBRATION), line(CoachLines.completions[0], VoiceCategory.MOTIVATIONAL)), allOn.outputs(SessionCueEvent.WorkoutComplete()))
         // Right after an interval block's own celebration, words only.
-        assertEquals(listOf(Speak(VoicePhrase.WorkoutComplete)), allOn.outputs(SessionCueEvent.WorkoutComplete(celebrates = false)))
+        assertEquals(listOf(line(CoachLines.completions[0], VoiceCategory.MOTIVATIONAL)), allOn.outputs(SessionCueEvent.WorkoutComplete(celebrates = false)))
         assertFalse(allOn.outputs(SessionCueEvent.WorkoutEnded).contains(Chime))
     }
 
@@ -171,9 +164,40 @@ class SessionCueTests {
         assertEquals(listOf(Ding, Haptic(SessionHaptic.TRANSITION)), noMotivation.outputs(SessionCueEvent.PrepEnded("Go!")))
         assertEquals(listOf(Beep, Speak(VoicePhrase.Three)), noMotivation.outputs(SessionCueEvent.PrepTick(3)))
         val noNavigation = SessionCuePolicy(disabledCategories = setOf(VoiceCategory.NAVIGATION))
-        assertEquals(listOf(Ding, line("Great work! Set 1 is complete.", VoiceCategory.INSTRUCTIONAL)), noNavigation.outputs(SessionCueEvent.AwaitingSetLog(1)))
+        assertEquals(listOf(Ding, line("Time's up.", VoiceCategory.TIMING)), noNavigation.outputs(SessionCueEvent.AwaitingSetLog))
+        assertEquals(listOf(Ding, line("Time's up. Log your set when you're ready.", VoiceCategory.NAVIGATION)), allOn.outputs(SessionCueEvent.AwaitingSetLog))
         val noForm = SessionCuePolicy(disabledCategories = setOf(VoiceCategory.FORM))
         assertEquals(emptyList<SessionCueOutput>(), noForm.outputs(SessionCueEvent.FormTip("Chest up.")))
+    }
+
+    /** No line comes back while others in its pool are still waiting, even when two coaches or two overlapping pools take turns. */
+    @Test fun testACoachLineIsNotRepeatedUntilTheOthersHaveBeenSaid() {
+        val guided = CoachLines.Rotation()
+        val interval = CoachLines.Rotation()
+        val timed = CoachLines.starts(CoachLines.Tone.STRENGTH, repBased = false)
+        assertEquals(CoachLines.starts.size - 1, timed.size)
+        repeat(3) {
+            assertEquals(timed.toSet(), timed.indices.map { if (it % 2 == 0) guided.next(timed) else interval.next(timed) }.toSet())
+        }
+        assertEquals("", guided.next(emptyList()))
+    }
+
+    @Test fun testTheCoachTalksAsThePhaseCallsFor() {
+        assertEquals(CoachLines.Tone.CALM, CoachLines.Tone.of("Cool-Down"))
+        assertEquals(CoachLines.Tone.CALM, CoachLines.Tone.of("Mobility"))
+        assertEquals(CoachLines.Tone.WARM_UP, CoachLines.Tone.of("Warm-Up"))
+        assertEquals(CoachLines.Tone.CONDITIONING, CoachLines.Tone.of("Conditioning"))
+        assertEquals(CoachLines.Tone.STRENGTH, CoachLines.Tone.of("Exercises"))
+        assertFalse("no reps in a plank", CoachLines.encouragement(CoachLines.Tone.STRENGTH, repBased = false).any { "rep " in it })
+        assertFalse(CoachLines.encouragement(CoachLines.Tone.CONDITIONING, repBased = true).any { "interval" in it })
+        assertFalse(CoachLines.recovery(beforeASet = false).any { "next set" in it })
+    }
+
+    @Test fun testTheLastCycleIsAnnouncedAsItStarts() {
+        val coach = IntervalCoach()
+        val context = IntervalCoach.Context(IntervalMode.HIIT, phaseSeconds = 30, exercise = "Burpee", round = 1, cycle = 2, cycles = 3)
+        assertEquals(listOf("Cycle 2 of 3. Burpee."), coach.workStarted(context).first().lines)
+        assertEquals(listOf("Final cycle. Stay focused! Burpee."), coach.workStarted(context.copy(cycle = 3)).first().lines)
     }
 
     @Test fun testSchedulerAnnouncesHalfwayOncePerSetAndOneCuePerSecond() {
@@ -228,7 +252,7 @@ class SessionCueTests {
         assertTrue(VoicePhrase.Done.isShort)
         assertFalse(VoicePhrase.RestFor(30, null).isShort)
         assertFalse(VoicePhrase.One.interruptsSpeech)
-        assertTrue(VoicePhrase.WorkoutComplete.interruptsSpeech)
+        assertTrue(VoicePhrase.Line(CoachLines.completions[0], VoiceCategory.MOTIVATIONAL).interruptsSpeech)
         assertEquals(VoicePhrase.Two, VoicePhrase.countdown(2))
         assertEquals(VoicePhrase.Five, VoicePhrase.countdown(5))
         assertNull(VoicePhrase.countdown(6))

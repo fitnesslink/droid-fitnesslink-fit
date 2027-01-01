@@ -236,8 +236,7 @@ object UnilateralCopy {
     object Cue {
         const val RIGHT_SIDE = "Right side"
         const val LEFT_SIDE = "Left side"
-        const val SWITCH_TO_LEFT = "Switch to left side"
-        const val SWITCH_SIDES = "Switch sides"
+        const val SWITCH_TO_LEFT = "Switch to your left side."
         const val BOTH_SIDES = "Complete both sides"
     }
 

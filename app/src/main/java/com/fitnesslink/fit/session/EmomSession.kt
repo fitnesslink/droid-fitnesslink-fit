@@ -224,7 +224,7 @@ class EmomCoach {
 
     companion object {
         const val letsWork = "Let's work!"
-        const val tenSeconds = "Ten seconds remaining!"
+        const val tenSeconds = CoachLines.tenSeconds
         const val blockComplete = "Great work! You finished strong."
         const val timeShort = "Time! Recover."
         /** The 10 s warning only plays when the phase it counts down is at least this long. */

@@ -82,12 +82,14 @@ object SessionSettings {
         get() = bool(KEY_HINT, false)
         set(value) = put(KEY_HINT, value)
 
-    /** TTS voice name chosen in Preferences ("Coach Voice"); null = automatic (best installed English voice). */
+    /**
+     * The recorded coach chosen in Preferences ("Coach Voice"); null = the first of
+     * [CoachRecording.voices]. Older versions stored device voices here, which no longer count.
+     */
     var coachVoiceIdentifier: String?
         get() = prefs?.getString(KEY_COACH_VOICE, null)
         set(value) {
             prefs?.edit()?.apply { if (value == null) remove(KEY_COACH_VOICE) else putString(KEY_COACH_VOICE, value) }?.apply()
-            CoachVoicePrefs.invalidate()
             _version.value += 1
         }
 

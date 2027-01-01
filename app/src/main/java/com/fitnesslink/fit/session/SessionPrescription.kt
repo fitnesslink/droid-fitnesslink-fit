@@ -7,6 +7,7 @@ import com.fitnesslink.fit.model.TargetBasis
 import com.fitnesslink.fit.model.WeightUnit
 import com.fitnesslink.fit.model.WorkoutTask
 import com.fitnesslink.fit.model.effectiveTargetBasis
+import com.fitnesslink.fit.model.isAlternating
 import com.fitnesslink.fit.model.isUnilateralExecution
 import com.fitnesslink.fit.model.prescribedDistance
 import java.util.Locale
@@ -143,11 +144,20 @@ object SessionPrescription {
         return if (lbs > 0) WeightUnit.displayString(fromLbs = lbs) else null
     }
 
-    /** The active set as the coach says it: "10 reps at 85 pounds". */
-    fun spokenTarget(task: WorkoutTask, iteration: Int, onSide: Boolean = false): String? =
-        SessionCuePhrasing.spokenTarget(
+    /**
+     * The active set as the coach says it: "10 reps at 85 pounds", "10 reps on each side", "Alternate
+     * sides for 20 total reps" (INS-003–011).
+     */
+    fun spokenTarget(task: WorkoutTask, iteration: Int, onSide: Boolean = false): String? {
+        val spoken = SessionCuePhrasing.spokenTarget(
             listOfNotNull(workTarget(task, iteration, onSide), programmedWeight(task, iteration)?.let { "@ $it" }).joinToString(" ")
-        )
+        ) ?: return null
+        if (!task.isAlternating || workTarget(task, iteration) == null) return spoken
+        val total = if (task.effectiveTargetBasis == TargetBasis.TOTAL) spoken.replace(repCount, "$1 total $2") else spoken
+        return "$alternateSides $total"
+    }
+    const val alternateSides = "Alternate sides for"
+    private val repCount = Regex("""(\d+) (reps?)\b""")
 
     /** `30 SEC` / `2 MIN` / `1:30` — the compact timed-work unit for the active-screen target. */
     fun compactSeconds(s: Int): String {
@@ -235,7 +245,8 @@ object SessionPrescription {
             detail = "$rounds ${if (rounds == 1) "ROUND" else "ROUNDS"}",
             members = movements.mapIndexed { i, t -> PreparationBlockSummary.Member(i + 1, t.name, unit(t)) },
             currentOrdinal = currentOrdinal,
-            spokenDetail = "$rounds ${if (rounds == 1) "round" else "rounds"}"
+            spokenDetail = "$rounds ${if (rounds == 1) "round" else "rounds"}",
+            rounds = rounds
         )
     }
 
@@ -262,7 +273,9 @@ data class PreparationBlockSummary(
     /** 1-based ordinal of the member the user is about to start. */
     val currentOrdinal: Int?,
     /** `3 rounds` / `4 rounds, 30 seconds work, 15 seconds rest`. */
-    val spokenDetail: String
+    val spokenDetail: String,
+    /** Rounds of a superset / circuit. */
+    val rounds: Int = 1
 ) {
     val isInterval: Boolean get() = kind is Kind.Interval
 

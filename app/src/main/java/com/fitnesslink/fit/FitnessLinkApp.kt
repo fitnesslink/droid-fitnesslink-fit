@@ -27,6 +27,7 @@ import com.fitnesslink.fit.nutrition.GroceryStore
 import com.fitnesslink.fit.nutrition.MealPlanStore
 import com.fitnesslink.fit.push.NotificationBadge
 import com.fitnesslink.fit.session.ActiveWorkoutSession
+import com.fitnesslink.fit.session.CueVoiceStore
 import com.fitnesslink.fit.session.SessionSettings
 import com.fitnesslink.fit.push.PushNotificationManager
 import com.fitnesslink.fit.sync.SyncManager
@@ -69,6 +70,7 @@ class FitnessLinkApp : Application() {
         MealPlanStore.ensureRegistered()
         GroceryStore.ensureRegistered()
         SessionSettings.attach(this)
+        CueVoiceStore.initialize(this)
         ActiveWorkoutSession.ensureRegistered()
         EntitlementStore.attach(this)
         PlayBillingManager.attach(this)

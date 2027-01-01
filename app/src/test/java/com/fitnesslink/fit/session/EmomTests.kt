@@ -622,13 +622,13 @@ class EmomTests {
         h.cues.clear()
         for (i in 1..60) h.advance(1)
         val work1 = h.lines()
-        assertEquals(listOf("Ten seconds remaining!", "5", "4", "3", "2", "1"), work1.dropLast(1))
+        assertEquals(listOf("Ten seconds remaining.", "5", "4", "3", "2", "1"), work1.dropLast(1))
         assertTrue(work1.last().startsWith("Last round!"))
         // A 12 s timed WORK is shorter than 15 s: numbers only, no warning; no countdown in REST.
         h.cues.clear()
         for (i in 1..60) h.advance(1)
         assertEquals(listOf("5", "4", "3", "2", "1", "Great work! You finished strong."), h.lines().filter { it != "Time! Nice work." && it != "Great job! Take your rest." })
-        assertTrue(h.cues.none { it.lines.contains("Ten seconds remaining!") })
+        assertTrue(h.cues.none { it.lines.contains("Ten seconds remaining.") })
         assertTrue(h.cues.all { it.level <= EmomCuePriority.completion })
     }
 

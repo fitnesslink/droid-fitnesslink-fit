@@ -17,6 +17,7 @@ import com.fitnesslink.fit.network.NetworkMonitor
 import com.fitnesslink.fit.network.dto.SharedContentDto
 import com.fitnesslink.fit.persistence.DatabaseManager
 import com.fitnesslink.fit.session.ActiveWorkoutSession
+import com.fitnesslink.fit.session.CueVoiceStore
 import com.fitnesslink.fit.session.InProgressSessionEntry
 import com.fitnesslink.fit.workouts.WorkoutPhaseSummary
 import com.fitnesslink.fit.workouts.WorkoutRowOps
@@ -166,6 +167,8 @@ class WorkoutDetailViewModel : ViewModel() {
     }
 
     private fun primeMedia(w: Workout) {
+        val movementIds = w.allTasks.mapNotNull { it.movementId }
+        if (movementIds.isNotEmpty()) viewModelScope.launch { CueVoiceStore.shared?.refresh(movementIds) }
         val refs = mutableListOf<MediaRef>()
         (w.thumbnailId ?: w.imageId)?.let { refs.add(MediaRef.WorkoutThumbnail(it.toString())) }
         for (task in w.allTasks) {

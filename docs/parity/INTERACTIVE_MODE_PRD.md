@@ -173,9 +173,9 @@ Categories, each with a switch under the master voice switch (`voice_category_<r
 `instructional`, `navigation`, `timing`, `motivational`, `form`. The Playlist hint has no category.
 
 - Introduction once per session, on the first preparation. Start line when work begins ("One rep at a time…" only for reps).
-- Recovery by length: ≤ 5 s nothing · 6–10 final 3 · ≥ 11 final 5 · ≥ 31 "Ten seconds." · ≥ 60 encouragement at total−20 and
+- Recovery by length: ≤ 5 s nothing · 6–10 final 3 · ≥ 11 final 5 · ≥ 31 "Ten seconds remaining." · ≥ 60 encouragement at total−20 and
   "Up next: X." at 20. What comes next is named at the start for 6…59 s.
-- Timed set: ≥ 31 s halfway and "Ten seconds."; final three beep, spoken from 6 s up.
+- Timed set: ≥ 31 s halfway and "Ten seconds remaining."; final three beep, spoken from 6 s up.
 - Log reminder on the first two rep sets; a form tip (8–90 characters, library "tip" sections) once per exercise.
 - Nothing is said while paused, and nothing is caught up. Optional lines give way to the logger and to other speech.
 

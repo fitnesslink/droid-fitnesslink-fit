@@ -61,7 +61,7 @@ class SessionPrescriptionTests {
         assertEquals("3 ROUNDS", block.detail)
         assertEquals(listOf("Bench", "Row"), block.members.map { it.name })
         assertEquals(2, block.currentOrdinal)
-        assertEquals("Superset, 3 rounds. First exercise: Bench, 10 reps. Second exercise: Row, 10 reps.", block.spoken)
+        assertEquals("Next up, a 3-round superset. First exercise: Bench, 10 reps. Second exercise: Row, 10 reps.", block.spoken)
 
         val hiit = indexed(intervalBlock(listOf("Burpees", "Squats"), group = "i", mode = IntervalMode.HIIT, work = 30, rest = 15, rounds = 4))
         val hb = SessionPrescription.block(hiit, 0)!!

@@ -12,18 +12,16 @@ import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
-import android.speech.tts.Voice
 import android.util.Log
-import java.util.Locale
-import java.util.UUID
+import java.io.File
 
 /**
  * Plays session cues — countdown beeps, transition dings, chimes, spoken coach phrases and
- * haptics — through Android `TextToSpeech`, `ToneGenerator` and `VibrationEffect`. Port of iOS
- * `AudioCueService`: every decision comes from the pure [SessionCuePolicy] / [SessionCueScheduler]
- * / [IntervalCueRouter]; this object only performs the outputs.
+ * haptics — through the recorded coach ([CoachRecording], [CoachPlayer]), `ToneGenerator` and
+ * `VibrationEffect`. The device's own voice is never used: what wasn't recorded, such as an exercise a
+ * member named themselves, is left out and stays on screen. Port of iOS `AudioCueService`: every
+ * decision comes from the pure [SessionCuePolicy] / [SessionCueScheduler] / [IntervalCueRouter]; this
+ * object only performs the outputs.
  *
  * Channels: beeps / dings / chimes → `SessionSettings.intervalCuesEnabled`; voice →
  * `intervalVoiceCuesEnabled`; haptics → `intervalHapticsEnabled`; [isMasterMuted] silences every
@@ -33,24 +31,28 @@ object AudioCueService {
     private const val TAG = "AudioCueService"
 
     private var appContext: Context? = null
-    private var tts: TextToSpeech? = null
-    private var ttsReady = false
     private var toneGenerator: ToneGenerator? = null
     private val main by lazy { Handler(Looper.getMainLooper()) }
     private val scheduler = SessionCueScheduler()
 
-    /** Completion per queued utterance id, so a caller can wait for the voice (the prep cue gate). */
-    private val completions = mutableMapOf<String, () -> Unit>()
-    /** The phrase most recently handed to the synthesizer (meaningful only while speaking). */
-    private var currentPhrase: VoicePhrase? = null
-    private var speaking = false
+    /** One announcement: joined recordings, whose [last] phrase decides how later ones meet it. */
+    private class Run(val pieces: List<CoachRecording.Piece>, val last: VoicePhrase, val completion: (() -> Unit)?)
+
+    /** What is being said. */
+    private var run: Run? = null
+    /** One announcement that waits for a short phrase to finish. */
+    private var waiting: Run? = null
+    /** Plays the recordings. Set by [attach]; null in plain unit tests, where nothing is said. */
+    internal var output: CoachOutput? = null
+    /** From the moment something is handed over until its last word. */
+    val isSpeaking: Boolean get() = run != null
     /** Priority level of the EMOM coach announcement in flight (null when none / non-coach speech). */
     private var coachLevelInFlight: Int? = null
 
     /**
      * FTNSSLNK-498: the user's music is ducked only for the length of each spoken announcement —
      * a transient may-duck focus request taken when speech starts and abandoned shortly after the
-     * queue drains (or is cut). Never held for a whole session, and the workout videos never request
+     * last word (or is cut). Never held for a whole session, and the workout videos never request
      * focus (`handleAudioFocus = false`), so music keeps its level between cues.
      */
     private var audioManager: AudioManager? = null
@@ -67,7 +69,7 @@ object AudioCueService {
      * voice off, session over.
      */
     private const val DUCK_RELEASE_DELAY_MS = 1_200L
-    private val releaseDuckWork = Runnable { if (!speaking) releaseDuck() }
+    private val releaseDuckWork = Runnable { if (!isSpeaking) releaseDuck() }
     private fun scheduleDuckRelease() {
         if (duckRequest == null) return
         main.removeCallbacks(releaseDuckWork)
@@ -84,30 +86,8 @@ object AudioCueService {
         appContext = app
         SessionSettings.attach(app)
         audioManager = app.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        tts = TextToSpeech(app) { status ->
-            ttsReady = status == TextToSpeech.SUCCESS
-            if (ttsReady) {
-                tts?.setAudioAttributes(speechAttributes)
-                tts?.language = Locale.getDefault()
-                CoachVoicePrefs.invalidate()
-                applyVoice()
-            }
-        }
-        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) {}
-            override fun onDone(utteranceId: String?) { main.post { fire(utteranceId) } }
-            @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) { main.post { fire(utteranceId) } }
-            override fun onError(utteranceId: String?, errorCode: Int) { main.post { fire(utteranceId) } }
-            override fun onStop(utteranceId: String?, interrupted: Boolean) { main.post { fire(utteranceId) } }
-        })
-    }
-
-    private fun fire(utteranceId: String?) {
-        if (utteranceId == null) return
-        val handler = completions.remove(utteranceId)
-        if (completions.isEmpty()) { speaking = false; currentPhrase = null; coachLevelInFlight = null; scheduleDuckRelease() }
-        handler?.invoke()
+        CoachRecording.files = { app.assets.open("${CoachPlayer.FOLDER}/$it") }
+        output = CoachPlayer(app, speechAttributes) { main.post(it) }.also { it.prepare(voice) }
     }
 
     /**
@@ -179,17 +159,17 @@ object AudioCueService {
         val live = policy
         val phrases = cues.flatMap { cue -> cue.lines.map { VoicePhrase.Line(it, cue.resolvedCategory) } }.filter(live::allows)
         if (phrases.isEmpty()) return
-        val inFlight = if (speaking) coachLevelInFlight else null
+        val inFlight = if (isSpeaking) coachLevelInFlight else null
         if (CoachSpeechArbiter.decide(level, inFlight) == CoachSpeechArbiter.Decision.DROP) return
-        if (speaking) stopSpeaking()
-        speakSequence(phrases, null)
-        if (speaking) coachLevelInFlight = level
+        stopSpeaking()
+        coachLevelInFlight = level
+        speakSequence(phrases) { coachLevelInFlight = null }
     }
 
     /** A voice switch was turned off: stop what it governs right away. */
     fun voiceSettingsChanged() {
-        val phrase = currentPhrase ?: return
-        if (speaking && !policy.allows(phrase)) stopSpeaking()
+        val phrase = run?.last ?: return
+        if (!policy.allows(phrase)) stopSpeaking()
     }
 
     /** Skip Set / Skip Exercise / Skip Block: a short neutral tone plus a light tap — no speech. */
@@ -250,149 +230,79 @@ object AudioCueService {
     fun speak(phrase: VoicePhrase) = speakSequence(listOf(phrase), null)
 
     /**
-     * Speak [phrases] back to back as ONE announcement; [completion] runs on the main thread once the
-     * last phrase finishes or is cut off, and at once when nothing is spoken.
+     * Speak [phrases] back to back as ONE announcement; only the first one's priority is weighed
+     * against speech in flight. [completion] runs on the main thread once the last phrase finishes or is
+     * cut off, and at once when nothing is spoken (voice off, muted, dropped, or nothing recorded).
      */
     fun speakSequence(phrases: List<VoicePhrase>, completion: (() -> Unit)?) {
         val live = policy
         @Suppress("NAME_SHADOWING") val phrases = phrases.filter(live::allows)
         val first = phrases.firstOrNull()
-        if (first == null) { completion?.invoke(); return }
-        val engine = tts
-        if (engine == null || !ttsReady) { completion?.invoke(); return }
-        if (speaking) {
-            when (first.priority) {
-                VoicePhrase.Priority.DROP_IF_BUSY -> { completion?.invoke(); return }
-                VoicePhrase.Priority.INTERRUPT -> stopSpeaking()
-                VoicePhrase.Priority.QUEUE -> if (currentPhrase?.isShort != true) stopSpeaking()
-            }
+        if (first == null || (isSpeaking && first.priority == VoicePhrase.Priority.DROP_IF_BUSY)) { completion?.invoke(); return }
+        val next = Run(pieces(phrases), phrases.last(), completion)
+        if (isSpeaking && first.priority == VoicePhrase.Priority.QUEUE && run?.last?.isShort == true) {
+            val replaced = waiting
+            waiting = next
+            replaced?.completion?.invoke()
+            return
         }
-        applyVoice()
-        if (!speaking) beginDuck()
-        speaking = true
-        for ((index, phrase) in phrases.withIndex()) {
-            currentPhrase = phrase
-            val id = UUID.randomUUID().toString()
-            if (index == phrases.size - 1 && completion != null) completions[id] = completion
-            else completions[id] = {}
-            engine.setSpeechRate(phrase.speechRate)
-            engine.speak(phrase.spokenText, TextToSpeech.QUEUE_ADD, null, id)
-            if (index < phrases.size - 1) engine.playSilentUtterance(200, TextToSpeech.QUEUE_ADD, UUID.randomUUID().toString())
-        }
+        stopSpeaking()
+        start(next)
     }
 
-    /** Cut everything queued; pending completions are reported first so nothing waits forever. */
+    private fun start(next: Run) {
+        val output = output
+        run = next
+        if (output == null || next.pieces.isEmpty()) { finish(next); return }
+        beginDuck()
+        output.play(voice, next.pieces) { finish(next) }
+    }
+
+    private fun finish(finished: Run) {
+        if (run !== finished) return
+        run = null
+        finished.completion?.invoke()
+        val next = waiting
+        if (run == null && next != null) { waiting = null; start(next) }
+        if (run == null) scheduleDuckRelease()
+    }
+
+    /** Cut everything queued; pending completions are reported so nothing waits on a phrase that will never finish. */
     private fun stopSpeaking() {
-        val pending = completions.values.toList()
-        completions.clear()
-        speaking = false
-        currentPhrase = null
-        coachLevelInFlight = null
-        try { tts?.stop() } catch (_: Exception) {}
-        scheduleDuckRelease()
-        pending.forEach { it() }
+        val cut = listOfNotNull(run, waiting)
+        if (cut.isEmpty()) return
+        run = null
+        waiting = null
+        output?.stop()
+        cut.forEach { it.completion?.invoke() }
+        if (run == null) scheduleDuckRelease()
     }
 
     /** Stop any in-flight phrase (session teardown, master mute). */
-    fun silenceVoice() { if (speaking) stopSpeaking() }
+    fun silenceVoice() = stopSpeaking()
 
     /** Speak a sample so the user can audition the voice chosen in Preferences (ignores mute / the voice switch). */
     fun previewVoice() {
-        val engine = tts ?: return
-        if (!ttsReady) return
         stopSpeaking()
-        applyVoice()
-        // Ducks like a real cue; the completion entry releases the focus when the sample ends.
-        beginDuck()
-        speaking = true
-        val id = UUID.randomUUID().toString()
-        completions[id] = {}
-        engine.setSpeechRate(0.94f)
-        engine.speak("Up next, Barbell Squat, 3 sets of 10 reps. Get ready.", TextToSpeech.QUEUE_FLUSH, null, id)
+        val sample = VoicePhrase.UpNext("Barbell Back Squat", "3 sets of 10 reps")
+        start(Run(pieces(listOf(sample)), sample, null))
     }
 
-    private fun applyVoice() {
-        val engine = tts ?: return
-        val voice = CoachVoicePrefs.current(engine) ?: return
-        try { engine.voice = voice } catch (_: Exception) {}
-    }
+    // MARK: - The recorded coach
 
-    /** Installed voices, for the Preferences picker. */
-    fun availableVoices(): List<CoachVoicePrefs.Option> = tts?.let { CoachVoicePrefs.options(it) } ?: emptyList()
-}
+    /** The coach chosen in Preferences. */
+    val voice: String get() = CoachRecording.chosen(SessionSettings.coachVoiceIdentifier)
 
-/**
- * Which TTS voice reads the coach phrases (port of iOS `AudioCueService.CoachVoice`): honour an
- * explicit choice from Preferences, otherwise the best-quality installed English voice, preferring
- * the user's own English variant, then en-US. Network-only and novelty voices are excluded.
- */
-object CoachVoicePrefs {
-    data class Option(val id: String, val name: String, val language: String, val quality: Int) {
-        /** "Enhanced" / "Premium" style label from the engine's quality rating; null for a normal voice. */
-        val qualityLabel: String?
-            get() = when {
-                quality >= Voice.QUALITY_VERY_HIGH -> "Premium"
-                quality >= Voice.QUALITY_HIGH -> "Enhanced"
-                else -> null
-            }
-        val languageLabel: String get() = Locale.forLanguageTag(language.replace('_', '-')).displayName
-        val title: String get() = qualityLabel?.let { "$name ($it)" } ?: name
-    }
+    /** A voice's recording of a movement's technique tip; tests bring their own. */
+    internal var tipSound: (tip: String, voice: String) -> File? = { tip, voice -> CueVoiceStore.shared?.sound(tip, voice) }
 
-    private var cached: Voice? = null
-
-    fun invalidate() { cached = null }
-
-    /** The voice the next utterance uses. Cached; refreshed when the preference changes. */
-    fun current(engine: TextToSpeech): Voice? {
-        cached?.let { return it }
-        val voice = resolve(engine)
-        cached = voice
-        return voice
-    }
-
-    private fun resolve(engine: TextToSpeech): Voice? {
-        val chosenName = SessionSettings.coachVoiceIdentifier
-        val voices = usable(engine)
-        if (chosenName != null) voices.firstOrNull { it.name == chosenName }?.let { return it }
-        return automatic(engine)
-    }
-
-    /** Best installed English voice: quality first, then the user's English variant, then en-US. */
-    fun automatic(engine: TextToSpeech): Voice? {
-        val preferred = preferredLanguage()
-        return usable(engine).maxWithOrNull(compareBy<Voice> { it.quality }.thenBy { languageRank(it.locale, preferred) })
-    }
-
-    /** Every voice the picker offers, best first. */
-    fun options(engine: TextToSpeech): List<Option> {
-        val preferred = preferredLanguage()
-        return usable(engine)
-            .sortedWith(compareByDescending<Voice> { it.quality }.thenByDescending { languageRank(it.locale, preferred) }.thenBy { it.name.lowercase(Locale.US) })
-            .map { Option(it.name, it.name, it.locale.toLanguageTag(), it.quality) }
-    }
-
-    /** The option currently in effect (explicit choice, else the automatic pick). */
-    fun effectiveOption(engine: TextToSpeech): Option? =
-        current(engine)?.let { Option(it.name, it.name, it.locale.toLanguageTag(), it.quality) }
-
-    private fun usable(engine: TextToSpeech): List<Voice> = try {
-        (engine.voices ?: emptySet()).filter { v ->
-            v.locale.language == "en" && !v.isNetworkConnectionRequired &&
-                !v.features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
+    /** The recordings that say [phrases]; empty when nothing in them was recorded. */
+    private fun pieces(phrases: List<VoicePhrase>): List<CoachRecording.Piece> {
+        val recording = CoachRecording.named(voice) ?: return emptyList()
+        return phrases.flatMap { phrase ->
+            val said = if (phrase is VoicePhrase.Line && phrase.lineCategory == VoiceCategory.FORM) listOfNotNull(tipSound(phrase.line, voice)?.let { CoachRecording.Piece(phrase.line, 0.0, it) })
+            else recording.piecesThatCanBeSaid(phrase.text)
+            said.mapIndexed { i, piece -> if (i == said.size - 1) piece.copy(pause = 0.3) else piece }
         }
-    } catch (_: Exception) {
-        emptyList()
-    }
-
-    private fun preferredLanguage(): Locale {
-        val device = Locale.getDefault()
-        return if (device.language == "en") device else Locale.US
-    }
-
-    private fun languageRank(locale: Locale, preferred: Locale): Int = when {
-        locale.language == preferred.language && locale.country == preferred.country -> 2
-        locale.language == "en" && locale.country == "US" -> 1
-        else -> 0
     }
 }

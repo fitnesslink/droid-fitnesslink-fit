@@ -190,7 +190,7 @@ Every line below is the exact phrase. Rotations cycle in order and never repeat 
 | round start | `"Round {r}. {Name}. {target}. {starter}"` — target "20 reps" / "30 seconds" (omitted if unset); starter rotates "Let's go!", "You've got this!", "Time to work!", "Let's get after it!" |
 | new cycle (n ≥ 2, r > 1, (r−1)%n == 0) | prefix `"Cycle {c}. "` before "Round …" |
 | final round (totalRounds > 1) | `"Last round! Give it all you've got! {Name}. {target}!"` (replaces the normal round-start line; no starter) |
-| 10 s warning | "Ten seconds remaining!" — reps: when the unconfirmed interval has 10 s left; time: when work has 10 s left. Only when that phase is ≥ 15 s long. |
+| 10 s warning | "Ten seconds remaining." — reps: when the unconfirmed interval has 10 s left; time: when work has 10 s left. Only when that phase is ≥ 15 s long. |
 | final countdown | "5","4","3","2","1" in the last 5 s of the same timer (reps unconfirmed → interval end; time → work end) |
 | Round Done (reps) | rest ≥ 20 s: rotate "Nice work! Take your rest.", "Well done! Catch your breath.", "Strong work! You've earned that rest."; 8–19 s: rotate "Great job! Recover.", "Nice work! Recover."; < 8 s: no speech |
 | time-based complete | rest ≥ 20 s: rotate "Time! Nice work.", "Great job! Take your rest.", "Work complete. Recover."; 8–19 s: "Time! Recover."; rest < 8 s (incl. 0): no speech |
@@ -198,7 +198,7 @@ Every line below is the exact phrase. Rotations cycle in order and never repeat 
 | block complete | "Block complete. Way to work!" |
 
 Priority (low number wins): 1 round transitions / block complete, 2 round-start exercise + target, 3 countdown
-warnings ("Ten seconds remaining!", numbers), 4 completion / rest, 5 motivation. A cue whose level is LOWER priority
+warnings ("Ten seconds remaining.", numbers), 4 completion / rest, 5 motivation. A cue whose level is LOWER priority
 than the phrase in flight is dropped (never queued); an equal-or-higher one interrupts. Pause, Previous, Next, Skip
 and leaving the block stop speech immediately; resume never replays missed cues; muting suppresses speech only
 (timers/visuals continue), unmuting plays only future cues. Beeps/haptics for the last 3 s stay as today.

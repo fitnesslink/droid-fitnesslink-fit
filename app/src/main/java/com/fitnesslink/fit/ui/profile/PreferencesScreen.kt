@@ -58,7 +58,7 @@ import com.fitnesslink.fit.calendar.CalendarSyncService
 import com.fitnesslink.fit.model.DistanceUnit
 import com.fitnesslink.fit.model.WeightUnit
 import com.fitnesslink.fit.session.AudioCueService
-import com.fitnesslink.fit.session.CoachVoicePrefs
+import com.fitnesslink.fit.session.CoachRecording
 import com.fitnesslink.fit.session.SessionSettings
 import com.fitnesslink.fit.settings.Appearance
 import com.fitnesslink.fit.settings.UserSettings
@@ -66,7 +66,6 @@ import com.fitnesslink.fit.ui.components.HeaderBackView
 import com.fitnesslink.fit.ui.navigation.ProfileRouteNames
 import com.fitnesslink.fit.ui.theme.FLPrimary
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -96,22 +95,10 @@ fun PreferencesScreen(onBack: () -> Unit, onNavigate: (String) -> Unit) {
     val voiceCues = remember(sessionVersion) { SessionSettings.intervalVoiceCuesEnabled }
     val countdownBeeps = remember(sessionVersion) { SessionSettings.intervalCuesEnabled }
     val haptics = remember(sessionVersion) { SessionSettings.intervalHapticsEnabled }
-    val coachVoiceId = remember(sessionVersion) { SessionSettings.coachVoiceIdentifier }
+    val coachVoice = remember(sessionVersion) { CoachRecording.chosen(SessionSettings.coachVoiceIdentifier) }
     val weightUnit = remember(settingsVersion) { UserSettings.weightUnit }
     val distanceUnit = remember(settingsVersion) { UserSettings.distanceUnit }
     val healthConnect = remember(settingsVersion) { UserSettings.useHealthConnectCalories }
-
-    // TTS initialises asynchronously; re-read the voice list once it is up.
-    var coachVoices by remember { mutableStateOf<List<CoachVoicePrefs.Option>>(emptyList()) }
-    LaunchedEffect(Unit) {
-        repeat(5) {
-            coachVoices = AudioCueService.availableVoices()
-            if (coachVoices.isNotEmpty()) return@LaunchedEffect
-            delay(800)
-        }
-    }
-    // Automatic pick title: the best voice is first in the sorted options.
-    val automaticVoice = coachVoices.firstOrNull()
 
     // Calendar sync
     var calendarEnabled by remember { mutableStateOf(CalendarSyncService.isEnabled(context)) }
@@ -191,7 +178,7 @@ fun PreferencesScreen(onBack: () -> Unit, onNavigate: (String) -> Unit) {
 
             PrefSection(
                 title = "Workout Sessions",
-                footer = "Play sound from exercise demonstration videos during workouts. Voice Cues speak \"Get ready\", \"Begin\", \"Rest\" and \"Final round\" during interval blocks; Countdown Beeps tick through the last three seconds of each phase. Turn them off if you train with your own music — the speaker button during a workout mutes everything at once. Coach Voice picks the most natural English voice on your device; for a less robotic coach, install a higher-quality voice under Settings > Accessibility > Text-to-speech, then choose it here or leave Automatic. Weight Unit applies to every weight you see and enter — switching never changes your saved data. Distance Unit is how you log runs, rows and rides."
+                footer = "Play sound from exercise demonstration videos during workouts. Voice Cues speak \"Get ready\", \"Begin\", \"Rest\" and \"Final round\" during interval blocks; Countdown Beeps tick through the last three seconds of each phase. Turn them off if you train with your own music — the speaker button during a workout mutes everything at once. Jade and Lawrence are the FitnessLink coaches. What they haven't recorded, such as an exercise you named yourself, isn't spoken and stays on screen. Weight Unit applies to every weight you see and enter — switching never changes your saved data. Distance Unit is how you log runs, rows and rides."
             ) {
                 PrefToggle("Exercise Video Audio", videoAudio) { SessionSettings.sessionVideoAudioEnabled = it }
                 PrefDivider()
@@ -199,11 +186,9 @@ fun PreferencesScreen(onBack: () -> Unit, onNavigate: (String) -> Unit) {
                 if (voiceCues) {
                     PrefDivider()
                     CoachVoiceRow(
-                        selectedId = coachVoiceId,
-                        options = coachVoices,
-                        automatic = automaticVoice,
-                        onSelect = { id ->
-                            SessionSettings.coachVoiceIdentifier = id
+                        selected = coachVoice,
+                        onSelect = { voice ->
+                            SessionSettings.coachVoiceIdentifier = voice.takeIf { it != CoachRecording.voices[0] }
                             AudioCueService.previewVoice()
                         }
                     )
@@ -373,14 +358,8 @@ private fun <T> SegmentedRow(label: String, options: List<Pair<T, String>>, sele
 }
 
 @Composable
-private fun CoachVoiceRow(
-    selectedId: String?,
-    options: List<CoachVoicePrefs.Option>,
-    automatic: CoachVoicePrefs.Option?,
-    onSelect: (String?) -> Unit
-) {
+private fun CoachVoiceRow(selected: String, onSelect: (String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
-    val selectedTitle = options.firstOrNull { it.id == selectedId }?.title ?: "Automatic"
     Box {
         Row(
             modifier = Modifier
@@ -389,35 +368,13 @@ private fun CoachVoiceRow(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Coach Voice", fontSize = 15.sp, color = FLTheme.colors.textPrimary)
-                if (selectedId == null && automatic != null) {
-                    Text(automatic.title, fontSize = 11.sp, color = FLTheme.colors.textSecondary)
-                }
-            }
-            Text(selectedTitle, fontSize = 14.sp, color = FLTheme.colors.textSecondary)
+            Text("Coach Voice", fontSize = 15.sp, color = FLTheme.colors.textPrimary, modifier = Modifier.weight(1f))
+            Text(selected, fontSize = 14.sp, color = FLTheme.colors.textSecondary)
             Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = FLTheme.colors.textTertiary)
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            DropdownMenuItem(
-                text = {
-                    Column {
-                        Text("Automatic")
-                        automatic?.let { Text(it.title, fontSize = 11.sp, color = FLTheme.colors.textSecondary) }
-                    }
-                },
-                onClick = { expanded = false; onSelect(null) }
-            )
-            options.forEach { option ->
-                DropdownMenuItem(
-                    text = {
-                        Column {
-                            Text(option.title)
-                            Text(option.languageLabel, fontSize = 11.sp, color = FLTheme.colors.textSecondary)
-                        }
-                    },
-                    onClick = { expanded = false; onSelect(option.id) }
-                )
+            CoachRecording.voices.forEach { voice ->
+                DropdownMenuItem(text = { Text(voice) }, onClick = { expanded = false; onSelect(voice) })
             }
         }
     }

@@ -556,7 +556,7 @@ class InteractiveModePRDTests {
             val c = IntervalCoach.Context(mode, phaseSeconds = total, exercise = "Burpee")
             return (total - 1 downTo 1).mapNotNull { s -> coach.workTick(s, c)?.takeIf { it.level == 3 }?.let { s to it.lines[0] } }.toMap()
         }
-        assertEquals(mapOf(10 to "Ten seconds.", 3 to "3", 2 to "2", 1 to "1"), spoken(40))
+        assertEquals(mapOf(10 to "Ten seconds remaining.", 3 to "3", 2 to "2", 1 to "1"), spoken(40))
         assertEquals("no ten-second warning in a Tabata interval", mapOf(3 to "3", 2 to "2", 1 to "1"), spoken(20))
         assertEquals(setOf(150, 60, 30, 10, 5, 4, 3, 2, 1), spoken(300, IntervalMode.AMRAP).keys)
         val last = IntervalCoach.Context(IntervalMode.TABATA, phaseSeconds = 10, exercise = "Burpee", isFinalRecovery = true)

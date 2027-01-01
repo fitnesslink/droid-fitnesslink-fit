@@ -25,6 +25,7 @@ import com.fitnesslink.fit.model.WorkoutTask
 import com.fitnesslink.fit.persistence.DatabaseManager
 import com.fitnesslink.fit.session.ActiveWorkoutSession
 import com.fitnesslink.fit.session.AudioCueService
+import com.fitnesslink.fit.session.CueVoiceStore
 import com.fitnesslink.fit.session.EmomCoach
 import com.fitnesslink.fit.session.EmomCueContext
 import com.fitnesslink.fit.session.EmomOutcomeWriter
@@ -66,6 +67,7 @@ import com.fitnesslink.fit.session.EmomProgressWrite
 import com.fitnesslink.fit.session.InteractiveCheckpoint
 import com.fitnesslink.fit.session.InteractiveCheckpointStore
 import com.fitnesslink.fit.session.IntervalCoach
+import com.fitnesslink.fit.session.RecoveryCoach
 import com.fitnesslink.fit.session.VoiceCategory
 import com.fitnesslink.fit.network.ApiClient
 import kotlinx.coroutines.Dispatchers
@@ -189,8 +191,11 @@ class InteractiveSessionViewModel : ViewModel() {
     private val introductions = CoachLines.Rotation()
     private val starts = CoachLines.Rotation()
     private val encouragement = CoachLines.Rotation()
+    private val recovery = CoachLines.Rotation()
+    private val completions = CoachLines.Rotation()
     /** "When you finish, tap Log Set" is said on the first two rep sets. */
     private var logRemindersGiven = 0
+    private val reminders = CoachLines.Rotation()
     /** Movement id → a short library tip; "" when it has none. */
     private val formTips = mutableMapOf<String, String>()
     private val formTipsGiven = mutableSetOf<String>()
@@ -200,7 +205,23 @@ class InteractiveSessionViewModel : ViewModel() {
     /** Play a cue for something happening now. Nothing sounds while paused, and nothing is caught up on Resume (IM-10). */
     private fun cue(event: SessionCueEvent) { if (!isVideoPaused) AudioCueService.play(event) }
 
-    private fun startLine(): String = starts.nextStart(repBased = timedSetSeconds(workoutTask, currentIteration) == null)
+    private fun startLine(): String = finalPush() ?: starts.next(CoachLines.starts(coachTone, isRepBased))
+
+    private val isRepBased: Boolean get() = timedSetSeconds(workoutTask, currentIteration) == null
+    private val coachTone: CoachLines.Tone get() = CoachLines.Tone.of(workoutTask.phaseName)
+
+    /**
+     * A line for the last set of an exercise or the last round of a superset / circuit; null anywhere
+     * else, and in calm phases.
+     */
+    private fun finalPush(): String? {
+        if (coachTone == CoachLines.Tone.CALM) return null
+        currentGroupRange()?.let { range ->
+            val rounds = engine.groupRounds(range)
+            return if (rounds > 1 && currentRound == rounds && position == range.first) starts.next(CoachLines.finalRound) else null
+        }
+        return if (workoutTask.sets > 1 && currentSet == workoutTask.sets) starts.next(CoachLines.finalSet) else null
+    }
 
     // Rest / prep countdown (wall-clock anchored)
     private var restSecondsRemaining = 0
@@ -990,13 +1011,13 @@ class InteractiveSessionViewModel : ViewModel() {
                     currentRound = c.round
                     leftSideKey = sideKey
                     syncSetTimer()
-                    cue(SessionCueEvent.SideCue(UnilateralCopy.Cue.LEFT_SIDE, switching = !followsRest))
+                    cue(SessionCueEvent.SideCue(UnilateralCopy.Cue.SWITCH_TO_LEFT, switching = !followsRest))
                 } else {
                     syncSetTimer()
                     // A rest already said what's coming; without one this is the only signal the set changed.
                     cue(
                         if (followsRest) SessionCueEvent.PrepEnded(startLine())
-                        else SessionCueEvent.SetAdvanced(c.set, maxOf(workoutTask.sets, 1), spokenCurrentTarget)
+                        else SessionCueEvent.SetAdvanced(c.set, maxOf(workoutTask.sets, 1), spokenCurrentTarget, finalPush())
                     )
                 }
             }
@@ -1022,7 +1043,7 @@ class InteractiveSessionViewModel : ViewModel() {
                 startRestCountdown(transition.seconds)
                 if (transition.kind == RestKind.BETWEEN_SIDES) {
                     // Rest Between Sides / Switch-Side Transition (UE-03.1/2).
-                    cue(SessionCueEvent.SideCue("${UnilateralCopy.Cue.SWITCH_SIDES}. ${UnilateralCopy.Cue.LEFT_SIDE} next.", switching = true))
+                    cue(SessionCueEvent.SideCue(CoachLines.sideSwitchAhead, switching = true))
                 } else cue(SessionCueEvent.RestStarted(transition.seconds, spokenRestUpNext))
             }
             is Transition.RestBlock -> land(transition.cursor, preparing = false, phaseChange = null)
@@ -1032,21 +1053,24 @@ class InteractiveSessionViewModel : ViewModel() {
         bump()
     }
 
-    /** "10 reps at 85 pounds, right side" for the set under the cursor. */
+    /** "10 reps on each side at 85 pounds, starting with your right side" for the set under the cursor. */
     private val spokenCurrentTarget: String?
         get() = listOfNotNull(
-            SessionPrescription.spokenTarget(workoutTask, currentIteration, onSide = currentSide != null),
-            currentSideLabel?.lowercase(Locale.US)
+            SessionPrescription.spokenTarget(workoutTask, currentIteration, onSide = currentSide == ExerciseSide.LEFT),
+            currentSide?.let { if (it == ExerciseSide.RIGHT) STARTING_RIGHT else "left side" }
         ).joinToString(", ").ifEmpty { null }
 
-    /** What the rest leads to, with its target: "Set 2, Squat, 10 reps at 85 pounds". */
+    /** What the rest leads to, with its target: "Squat. Set 2 of 3. 10 reps at 85 pounds" / "Round 2 of 3. Squat. 10 reps". */
     private val spokenRestUpNext: String?
         get() {
             val target = afterRest?.targetCursor
             val task = target?.let { workoutTasks.getOrNull(it.position) }
             if (target == null || task == null || !task.isMovement || task.isInterval) return SessionCuePhrasing.spokenUpNext(upNext?.title)
-            val set = if (activeRestKind == RestKind.BETWEEN_SETS) "Set ${target.set}" else null
-            return listOfNotNull(set, task.name, SessionPrescription.spokenTarget(task, restTargetIteration)).joinToString(", ")
+            val set = if (activeRestKind == RestKind.BETWEEN_SETS) "Set ${target.set} of ${maxOf(task.sets, target.set)}" else null
+            val round = if (activeRestKind == RestKind.BETWEEN_ROUNDS) engine.groupRange(target.position)?.let { "Round ${target.round} of ${engine.groupRounds(it)}" } else null
+            val side = if (task.isSequential && activeRestKind != RestKind.BETWEEN_SIDES) STARTING_RIGHT else null
+            val goal = listOfNotNull(SessionPrescription.spokenTarget(task, restTargetIteration), side).joinToString(", ")
+            return listOfNotNull(round, task.name, set, goal).filter { it.isNotEmpty() }.joinToString(". ")
         }
 
     /**
@@ -1086,7 +1110,7 @@ class InteractiveSessionViewModel : ViewModel() {
                 exercise = workoutTask.name,
                 prescription = spokenPreparationTarget,
                 phaseChange = phaseChange?.let { PhaseChangeCue(it.completedPhaseName, it.nextPhaseName) },
-                structure = if (c.round > 1) null else preparationBlock?.spoken,
+                structure = if (c.round > 1) spokenRound else preparationBlock?.spoken,
                 intro = if (hasIntroduced) null else introductions.next(CoachLines.introductions)
             )
             hasIntroduced = true
@@ -1104,23 +1128,24 @@ class InteractiveSessionViewModel : ViewModel() {
         bump()
     }
 
-    /** "3 sets of 10 reps at 85 pounds, starting with your right side". */
+    /** "3 sets of 10 reps at 85 pounds, starting with your right side" / "Set 2 of 3. 10 reps". */
     private val spokenPreparationTarget: String?
         get() {
             if (workoutTask.isInterval) return SessionCuePhrasing.spokenPrescription(preparationPrescription)
-            val parts = mutableListOf<String>()
-            if (currentGroupRange() != null) {
-                if (currentRound > 1) parts.add("Round $currentRound")
-            } else if (workoutTask.sets > 1) {
-                parts.add(if (currentSet > 1) "Set $currentSet of ${workoutTask.sets}" else "${workoutTask.sets} sets")
-            }
-            SessionPrescription.spokenTarget(workoutTask, currentIteration)?.let { goal ->
-                // "3 sets of 10 reps", but "Set 2 of 3, 10 reps".
-                val sets = parts.lastOrNull()
-                if (currentSet == 1 && sets != null && sets.endsWith("sets")) parts[parts.size - 1] = "$sets of $goal" else parts.add(goal)
-            }
-            if (currentSide == ExerciseSide.RIGHT) parts.add("starting with your right side")
-            return parts.joinToString(", ").ifEmpty { null }
+            val sets = if (currentGroupRange() == null) workoutTask.sets else 1
+            val count = if (sets > 1) (if (currentSet > 1) "Set $currentSet of $sets" else "$sets sets") else null
+            val goal = spokenCurrentTarget ?: return count
+            if (count == null) return goal
+            // "3 sets of 10 reps", but "3 sets. Alternate sides for 20 total reps".
+            return if (currentSet > 1 || goal.startsWith(SessionPrescription.alternateSides) || goal.startsWith(STARTING_RIGHT)) "$count. $goal"
+            else "$count of $goal"
+        }
+
+    /** "Round 2 of 3. Bench Press. 10 reps": a later round of a superset or circuit that opens with its own preparation. */
+    private val spokenRound: String?
+        get() {
+            val range = currentGroupRange()?.takeIf { !workoutTask.isInterval } ?: return null
+            return listOfNotNull("Round $currentRound of ${engine.groupRounds(range)}", workoutTask.name, spokenCurrentTarget).joinToString(". ")
         }
 
     private fun playPrepCue(event: SessionCueEvent) {
@@ -1685,7 +1710,7 @@ class InteractiveSessionViewModel : ViewModel() {
         stopSetTimer(); removeRestTimer(); cancelRunner()
         session.activeSet = null
         summaryAchievements = buildAchievements()
-        AudioCueService.play(if (endedEarly) SessionCueEvent.WorkoutEnded else SessionCueEvent.WorkoutComplete(celebrates = celebratesCompletion))
+        AudioCueService.play(if (endedEarly) SessionCueEvent.WorkoutEnded else SessionCueEvent.WorkoutComplete(completions.next(CoachLines.completions), celebrates = celebratesCompletion))
         bump()
     }
 
@@ -1896,7 +1921,7 @@ class InteractiveSessionViewModel : ViewModel() {
         }
         isAwaitingSetConfirmation = true
         isPanelCollapsed = false
-        cue(SessionCueEvent.AwaitingSetLog(currentIteration))
+        cue(SessionCueEvent.AwaitingSetLog)
         saveCheckpoint()
     }
 
@@ -1912,15 +1937,21 @@ class InteractiveSessionViewModel : ViewModel() {
         }
         when (elapsed) {
             10 -> nextFormTip()?.let { cue(SessionCueEvent.FormTip(it)) }
-            25 -> if (logRemindersGiven < 2 && currentSide != ExerciseSide.RIGHT) {
-                logRemindersGiven += 1
-                cue(SessionCueEvent.LogReminder(CoachLines.logReminder))
-            } else cue(nextEncouragement())
+            25 -> cue(nextGuidance()?.let { SessionCueEvent.LogReminder(it) } ?: nextEncouragement())
             60 -> cue(nextEncouragement())
         }
     }
 
-    private fun nextEncouragement() = SessionCueEvent.Encouragement(encouragement.next(CoachLines.encouragement))
+    private fun nextEncouragement() = SessionCueEvent.Encouragement(encouragement.next(CoachLines.encouragement(coachTone, isRepBased)))
+
+    /** Where to tap, on the first two sets. */
+    private fun nextGuidance(): String? {
+        if (logRemindersGiven >= 2) return null
+        if (currentSide == ExerciseSide.RIGHT) return CoachLines.switchSides
+        logRemindersGiven += 1
+        if (currentSide == ExerciseSide.LEFT) return CoachLines.logBothSides
+        return if (logRemindersGiven == 1) CoachLines.logSet else reminders.next(CoachLines.logSetReminders)
+    }
 
     private fun nextFormTip(): String? {
         val id = workoutTask.movementId ?: return null
@@ -2057,6 +2088,7 @@ class InteractiveSessionViewModel : ViewModel() {
             mode = runner.intervalMode,
             phaseSeconds = runner.phaseDuration,
             exercise = exercise?.name ?: "",
+            bothSides = exercise?.isSequential == true,
             target = if (runner.intervalMode == IntervalMode.AMRAP) exercise?.let { EmomMath.spokenTarget(it) } else null,
             side = intervalSideLabel,
             next = runner.nextExercise?.name,
@@ -2092,11 +2124,23 @@ class InteractiveSessionViewModel : ViewModel() {
             IntervalRunner.Event.AmrapExerciseSkipped -> intervalCoach.exerciseAdvanced(context, confirmed = false, completedRound = false)
             IntervalRunner.Event.RoundComplete ->
                 if (runner.intervalMode == IntervalMode.AMRAP) intervalCoach.exerciseAdvanced(context, confirmed = true, completedRound = true) else emptyList()
-            IntervalRunner.Event.BlockComplete -> listOf(intervalCoach.blockCompleted(runner.intervalMode))
+            // Nothing to log after an AMRAP without a finished round.
+            IntervalRunner.Event.BlockComplete -> listOfNotNull(
+                intervalCoach.blockCompleted(runner.intervalMode),
+                if (runner.intervalMode != IntervalMode.AMRAP || runner.roundsCompleted > 0) blockLogging else null
+            )
             else -> emptyList()
         }
         AudioCueService.speakCoach(cues)
     }
+
+    /** NAV-011 / 012: what the completion screen offers. */
+    private val blockLogging: EmomCue?
+        get() {
+            val range = currentGroupRange() ?: return null
+            val hasMore = engine.afterItem(endingAt = range.last) != Transition.WorkoutComplete
+            return EmomCue(listOf(CoachLines.blockLogging(hasMore)), 1, VoiceCategory.NAVIGATION)
+        }
 
     /** The EMOM coach's line for a runner event, plus where to tap Round Done in the first two rounds. */
     private fun coachEmom(event: IntervalRunner.Event, runner: IntervalRunner) {
@@ -2104,11 +2148,12 @@ class InteractiveSessionViewModel : ViewModel() {
         if (event == IntervalRunner.Event.BlockComplete && runner.emomOutcome(runner.roundsTotal)?.outcome == EmomRoundOutcome.SKIPPED) return
         var cues = emomCoach.cues(event, EmomCueContext.from(runner))
         if (runner.canConfirmEmomRound && runner.currentRound <= 2) {
-            val guidance = listOf(CoachLines.roundDoneGuidance)
+            val guidance = listOf(CoachLines.roundDone(bothSides = runner.currentExercise?.isSequential == true))
             if (event == IntervalRunner.Event.TransitionToWork) cues = cues + EmomCue(guidance, 2, VoiceCategory.NAVIGATION)
             // One reminder late in the first rounds still unconfirmed.
             else if (event is IntervalRunner.Event.Tick && event.remaining == 18 && cues.isEmpty() && !isLoggerOpen) cues = listOf(EmomCue(guidance, 5, VoiceCategory.NAVIGATION))
         }
+        if (event == IntervalRunner.Event.BlockComplete) cues = cues + listOfNotNull(blockLogging)
         if (event == IntervalRunner.Event.TransitionToWork) blockStartsAfterPrep = false
         AudioCueService.speakCoach(cues)
     }
@@ -2290,7 +2335,10 @@ class InteractiveSessionViewModel : ViewModel() {
         restSecondsRemaining = seconds
         rest = formatRestTime(seconds)
         if (isPreparing) cue(SessionCueEvent.PrepTick(seconds))
-        else if (activeRestKind != null || workoutTask.isRest) cue(SessionCueEvent.RestTick(seconds, restTotalSeconds, spokenRestUpNext))
+        else if (activeRestKind != null || workoutTask.isRest) {
+            val calming = if (RecoveryCoach.isCalmingMoment(seconds, restTotalSeconds)) recovery.next(CoachLines.recovery(beforeASet = activeRestKind == RestKind.BETWEEN_SETS)) else null
+            cue(SessionCueEvent.RestTick(seconds, restTotalSeconds, spokenRestUpNext, calming))
+        }
     }
 
     private fun formatRestTime(seconds: Int): String = String.format(Locale.US, "%02d:%02d", seconds / 60, seconds % 60)
@@ -2306,6 +2354,7 @@ class InteractiveSessionViewModel : ViewModel() {
         /** Default length of the preparation countdown (FTNSSLNK-398). */
         const val preWorkoutCountdownSeconds = 10
         const val panelCollapseSeconds = 10
+        private const val STARTING_RIGHT = "starting with your right side"
         /** Longest the countdown waits for the voice before starting anyway. */
         const val prepCueMaxHoldMs = 20_000L
 
@@ -2326,15 +2375,10 @@ class InteractiveSessionViewModel : ViewModel() {
         }
 
         /**
-         * The first library tip short enough to say between two breaths. Tips only: setup steps are
-         * no use once the set has started.
+         * The movement's recorded tip. Without one, encouragement takes its place. Setup steps are no use
+         * once the set has started.
          */
-        suspend fun libraryTip(movementId: String): String? {
-            val movement = runCatching { ApiClient.movementApi.get(movementId) }.getOrNull() ?: return null
-            return movement.sections.filter { "tip" in it.type.lowercase(Locale.US) }.sortedBy { it.ordinal }
-                .flatMap { section -> section.steps.sortedBy { it.ordinal } }
-                .map { it.text.trim() }.firstOrNull { it.length in 8..90 }
-        }
+        suspend fun libraryTip(movementId: String): String? = CueVoiceStore.shared?.findTip(movementId, AudioCueService.voice)
 
         /** `0:30` / `1:00` / `12:00` for duration chips. */
         fun formatDuration(seconds: Int): String = String.format(Locale.US, "%d:%02d", maxOf(0, seconds) / 60, maxOf(0, seconds) % 60)

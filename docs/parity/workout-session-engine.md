@@ -325,7 +325,7 @@ Nothing else. Android has no session behavior that iOS lacks.
    - Engine, progress, prescription, plan/math and cue policy become plain classes with JUnit tests (port the iOS test names).
    - `ActiveWorkoutSession` becomes a Hilt/app-scoped singleton exposing StateFlow.
    - Timers become one coroutine ticker at 250 ms that recomputes from `SystemClock.elapsedRealtime` or wall-clock anchors (never `+1`).
-   - Cues use Android `TextToSpeech` with `UtteranceProgressListener` for the prep gate, `ToneGenerator` / SoundPool, and `VibrationEffect`.
+   - Cues use the recorded coach (`AudioCueService`, `CoachPlayer`; see `docs/COACH_VOICE.md`), whose completion opens the prep gate, `ToneGenerator` / SoundPool, and `VibrationEffect`.
    - The video player is ExoPlayer with `media3-exoplayer-hls` and signed-URL refresh.
    - `WorkManager` drains the session queues.
 

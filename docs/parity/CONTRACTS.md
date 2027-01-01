@@ -230,6 +230,6 @@ Owns: `ui/profile/ProfileScreen.kt`, `ProfileStubScreen.kt`, `PersonalInfoScreen
 object UserSettings { var appearance: Appearance (SYSTEM/LIGHT/DARK); var weightUnit: WeightUnit; var distanceUnit: DistanceUnit; var useHealthConnectCalories: Boolean; fun attach(context) }   // writes WeightUnit.current / DistanceUnit.current on change and at startup
 object EntitlementStore { val state: StateFlow<EntitlementState> (Resolving / Entitled(entitlement) / NotEntitled / Error); suspend fun refresh(force = false); val isNearExpiry: Boolean; fun reset() }
 // EntitlementGate(content) renders Splash while Resolving, PaywallScreen when NotEntitled, content otherwise; ApiClient.onPaymentRequired = { EntitlementStore.refresh(true) }.
-// Session audio/voice settings live in session/SessionSettings.kt + AudioCueService.CoachVoicePrefs (read/write them; do not move them). Calendar target: CalendarSyncService.writableCalendars/targetCalendarId.
+// Session audio/voice settings live in session/SessionSettings.kt (the voice is a recorded coach, see docs/COACH_VOICE.md) (read/write them; do not move them). Calendar target: CalendarSyncService.writableCalendars/targetCalendarId.
 // Routes: existing preferences / billing / notifications / notificationSettings / personalInfo / developerSettings / calendarSyncSettings keep strings; new myVideos, notificationPreferences.
 ```
