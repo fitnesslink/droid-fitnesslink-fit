@@ -14,10 +14,12 @@ named themselves, is left out and stays on screen; the rest of the line is still
 
 ## Technique tips
 
-Tips belong to their movement and can be edited, so they aren't in the app. They will be downloaded per
-movement, as the iPhone's `CueVoiceStore` does. Until Android does the same, no tip is spoken and
-encouragement takes its place. The place to plug downloads in is `AudioCueService.tipRecording`, with
-`CoachPlayer` taught to play the downloaded file; a tip is spoken whole or not at all.
+Tips belong to their movement and can be edited, so they aren't in the app. `session/CueVoiceStore.kt`
+(port of the iPhone's) downloads a workout's recordings from `movements/cue-voices` when the workout is
+opened, and keeps them in the cache folder by `contentHash`, so they also work offline. It asks at most
+once an hour per movement. The coach says the first recording in a "Tips" section in the chosen voice;
+with none, or when the server answers with an error, encouragement takes its place. A downloaded
+recording may be any sound file Android can play.
 
 ## New recordings
 
